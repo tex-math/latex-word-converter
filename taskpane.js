@@ -1682,10 +1682,15 @@
       } else {
         if (!useInline) continue;
         if (isEscapedAt(text, end - 1)) continue;
-        const inner = (m[2] || "").trim();
+        const rawInner = m[2] || "";
+        const inner = rawInner.trim();
         if (!inner) continue;
-        const looksLikeCurrency = skipCurrency && /^\d[\d.,]*$/.test(inner);
-        if (looksLikeCurrency) continue;
+        // Chỉ bỏ qua ký hiệu tiền tệ không đóng ngoặc (vd: "Giá $50 và $x=1$" hoặc "$50 đến $100"),
+        // KHÔNG bao giờ lọc bỏ số đơn lẻ nằm gọn trong cặp $...$ như $1$, $0$, $2345$.
+        if (skipCurrency && /^\d[\d.,]*\s+/.test(rawInner) && /\s$/.test(rawInner)) {
+          dollarRegex.lastIndex = start + 1;
+          continue;
+        }
         matches.push({ raw, latex: inner, displayMode: false, start, end });
       }
     }
@@ -5909,21 +5914,39 @@
           const bodyBox = layoutSeq(node.body || [], sizeU);
           const left = node.left && node.left !== "." ? node.left : "";
           const right = node.right && node.right !== "." ? node.right : "";
-          const totalH = bodyBox.ascent + bodyBox.descent;
-          const delimSizeU = Math.max(sizeU, Math.min(Math.round(totalH * 0.96), Math.round(sizeU * 2.5)));
-          const lBox = left ? measureTextRun(left, delimSizeU, false, false) : { width: 0, ascent: 0, descent: 0, draw: () => {} };
-          const rBox = right ? measureTextRun(right, delimSizeU, false, false) : { width: 0, ascent: 0, descent: 0, draw: () => {} };
-          const delimYOffset = Math.round((bodyBox.descent - bodyBox.ascent) / 2 + delimSizeU * 0.28);
-          const pad = Math.round(sizeU * 0.04);
+          const vPad = Math.round(sizeU * 0.06);
+          const delimAsc = bodyBox.ascent + vPad;
+          const delimDesc = bodyBox.descent + vPad;
+          const totalH = delimAsc + delimDesc;
+          const isTall = totalH > Math.round(sizeU * 1.18);
+
+          const lVec = left && isTall ? makeVectorDelimiterBox(left, totalH, sizeU) : null;
+          const rVec = right && isTall ? makeVectorDelimiterBox(right, totalH, sizeU) : null;
+          const lText = left && !lVec ? measureTextRun(left, sizeU, false, false) : null;
+          const rText = right && !rVec ? measureTextRun(right, sizeU, false, false) : null;
+
+          const lWidth = lVec ? lVec.width : (lText ? lText.width : 0);
+          const rWidth = rVec ? rVec.width : (rText ? rText.width : 0);
+          const pad = Math.round(sizeU * 0.05);
 
           return {
-            width: lBox.width + bodyBox.width + rBox.width + pad * 2,
-            ascent: Math.max(bodyBox.ascent, Math.round(delimSizeU * 0.72)),
-            descent: Math.max(bodyBox.descent, Math.round(delimSizeU * 0.24)),
+            width: lWidth + bodyBox.width + rWidth + pad * 2,
+            ascent: Math.max(bodyBox.ascent, isTall ? delimAsc : Math.round(sizeU * 0.80)),
+            descent: Math.max(bodyBox.descent, isTall ? delimDesc : Math.round(sizeU * 0.24)),
             draw: (emf, x, y) => {
-              if (left) lBox.draw(emf, x, y + delimYOffset);
-              bodyBox.draw(emf, x + lBox.width + pad, y);
-              if (right) rBox.draw(emf, x + lBox.width + bodyBox.width + pad, y + delimYOffset);
+              const topY = y - delimAsc;
+              const botY = y + delimDesc;
+              if (lVec) {
+                lVec.draw(emf, x, topY, botY);
+              } else if (lText) {
+                lText.draw(emf, x, y);
+              }
+              bodyBox.draw(emf, x + lWidth + pad, y);
+              if (rVec) {
+                rVec.draw(emf, x + lWidth + bodyBox.width + pad * 2, topY, botY);
+              } else if (rText) {
+                rText.draw(emf, x + lWidth + bodyBox.width + pad * 2, y);
+              }
             }
           };
         }
@@ -6072,27 +6095,52 @@
           const totalH =
             rowHeights.reduce((a, r) => a + r.ascent + r.descent, 0) +
             rowGap * Math.max(0, rowCount - 1);
-          const leftDelim = node.env === "cases" ? "{" : node.env === "pmatrix" ? "(" : node.env === "bmatrix" ? "[" : "";
-          const rightDelim = node.env === "pmatrix" ? ")" : node.env === "bmatrix" ? "]" : "";
-          const delimSizeU = Math.min(Math.round(totalH * 1.02), Math.round(sizeU * 3.2));
-          const lBox = leftDelim ? measureTextRun(leftDelim, delimSizeU, false, false) : { width: 0, draw: () => {} };
-          const rBox = rightDelim ? measureTextRun(rightDelim, delimSizeU, false, false) : { width: 0, draw: () => {} };
-          const halfH = Math.round(totalH / 2);
+          const leftDelim =
+            node.env === "cases"
+              ? "{"
+              : node.env === "pmatrix"
+              ? "("
+              : node.env === "bmatrix"
+              ? "["
+              : node.env === "vmatrix"
+              ? "|"
+              : node.env === "Vmatrix"
+              ? "‖"
+              : "";
+          const rightDelim =
+            node.env === "pmatrix"
+              ? ")"
+              : node.env === "bmatrix"
+              ? "]"
+              : node.env === "vmatrix"
+              ? "|"
+              : node.env === "Vmatrix"
+              ? "‖"
+              : "";
+          const vPad = Math.round(sizeU * 0.08);
+          const delimTotalH = totalH + vPad * 2;
+          const lVec = leftDelim ? makeVectorDelimiterBox(leftDelim, delimTotalH, sizeU) : null;
+          const rVec = rightDelim ? makeVectorDelimiterBox(rightDelim, delimTotalH, sizeU) : null;
+          const lWidth = lVec ? lVec.width : 0;
+          const rWidth = rVec ? rVec.width : 0;
+          const innerPad = Math.round(sizeU * 0.12);
+          const halfH = Math.round(delimTotalH / 2);
           const axisOffset = Math.round(sizeU * 0.28);
 
           return {
-            width: lBox.width + gridW + rBox.width + Math.round(sizeU * 0.16),
+            width: lWidth + gridW + rWidth + innerPad * 2,
             ascent: halfH + axisOffset,
             descent: Math.max(Math.round(sizeU * 0.24), halfH - axisOffset),
             draw: (emf, x, y) => {
-              const topY = y - halfH - axisOffset;
-              if (leftDelim) {
-                lBox.draw(emf, x, topY + Math.round(totalH * 0.78));
+              const boxTopY = y - halfH - axisOffset;
+              const boxBotY = boxTopY + delimTotalH;
+              if (lVec) {
+                lVec.draw(emf, x, boxTopY, boxBotY);
               }
-              let cy = topY;
+              let cy = boxTopY + vPad;
               for (let r = 0; r < rows.length; r++) {
                 const rh = rowHeights[r];
-                let cx = x + lBox.width + Math.round(sizeU * 0.08);
+                let cx = x + lWidth + innerPad;
                 for (let col = 0; col < rows[r].length; col++) {
                   const cell = rows[r][col];
                   const alignX = node.env === "cases" ? cx : cx + Math.round((colWidths[col] - cell.width) / 2);
@@ -6101,8 +6149,8 @@
                 }
                 cy += rh.ascent + rh.descent + rowGap;
               }
-              if (rightDelim) {
-                rBox.draw(emf, x + lBox.width + gridW + Math.round(sizeU * 0.10), topY + Math.round(totalH * 0.78));
+              if (rVec) {
+                rVec.draw(emf, x + lWidth + innerPad + gridW + innerPad, boxTopY, boxBotY);
               }
             }
           };
@@ -6111,6 +6159,146 @@
         default:
           return { width: 0, ascent: 0, descent: 0, draw: () => {} };
       }
+    }
+
+    /**
+     * Vẽ các dấu ngoặc cao (tall delimiters: (, ), [, ], {, }, |, ‖) bằng đường nét vector mảnh cố định (~0.8pt)
+     * (EMR_POLYBEZIER / ctx.bezierCurveTo và đường thẳng vuông góc) thay vì phóng to fontSize,
+     * đảm bảo nét thanh mảnh, sắc nét giống hệt MathType / LaTeX Computer Modern.
+     */
+    function makeVectorDelimiterBox(rawDelim, totalH, sizeU) {
+      const ch = rawDelim === "\\{" ? "{" : rawDelim === "\\}" ? "}" : rawDelim === "\\|" ? "‖" : rawDelim;
+      const strokeU = Math.round(0.80 * UNITS_PER_PT); // Độ dày nét cố định 0.8pt (tương đương nét gạch phân số)
+      const h = Math.max(sizeU, totalH);
+
+      if (ch === "(" || ch === ")") {
+        const delimW = Math.min(Math.round(sizeU * 0.56), Math.max(Math.round(sizeU * 0.36), Math.round(h * 0.15)));
+        return {
+          width: delimW,
+          draw: (driver, x, topY, botY) => {
+            const dh = Math.max(10, botY - topY);
+            const isLeft = ch === "(";
+            const xTip = isLeft ? x + delimW * 0.88 : x + delimW * 0.12;
+            const xOut = isLeft ? x + delimW * 0.14 : x + delimW * 0.86;
+            driver.drawPolyBezier(
+              [
+                [xTip, topY],
+                [xOut, topY + dh * 0.24],
+                [xOut, botY - dh * 0.24],
+                [xTip, botY]
+              ],
+              strokeU
+            );
+          }
+        };
+      }
+
+      if (ch === "[" || ch === "]") {
+        const delimW = Math.round(sizeU * 0.44);
+        const hook = Math.round(delimW * 0.62);
+        return {
+          width: delimW,
+          draw: (driver, x, topY, botY) => {
+            if (ch === "[") {
+              const xL = x + Math.round(delimW * 0.22);
+              const xR = xL + hook;
+              driver.drawPolyline(
+                [
+                  [xR, topY],
+                  [xL, topY],
+                  [xL, botY],
+                  [xR, botY]
+                ],
+                strokeU
+              );
+            } else {
+              const xR = x + Math.round(delimW * 0.78);
+              const xL = xR - hook;
+              driver.drawPolyline(
+                [
+                  [xL, topY],
+                  [xR, topY],
+                  [xR, botY],
+                  [xL, botY]
+                ],
+                strokeU
+              );
+            }
+          }
+        };
+      }
+
+      if (ch === "{" || ch === "}") {
+        const delimW = Math.min(Math.round(sizeU * 0.68), Math.max(Math.round(sizeU * 0.48), Math.round(h * 0.17)));
+        return {
+          width: delimW,
+          draw: (driver, x, topY, botY) => {
+            const dh = Math.max(20, botY - topY);
+            const midY = (topY + botY) / 2;
+            const q = Math.min(dh * 0.20, sizeU * 0.42);
+            const isLeft = ch === "{";
+            const xInner = isLeft ? x + delimW * 0.90 : x + delimW * 0.10;
+            const xStem = x + delimW * 0.50;
+            const xTip = isLeft ? x + delimW * 0.10 : x + delimW * 0.90;
+
+            const upperStemStart = topY + q;
+            const upperStemEnd = Math.max(upperStemStart, midY - q);
+            const lowerStemStart = Math.min(botY - q, midY + q);
+            const lowerStemEnd = botY - q;
+
+            // Nửa trên chữ S mượt mà (từ đầu móc trên xuống mũi nhọn giữa)
+            driver.drawPolyBezier(
+              [
+                [xInner, topY],
+                [xStem, topY],
+                [xStem, topY + q * 0.35],
+                [xStem, upperStemStart],
+                [xStem, upperStemStart + (upperStemEnd - upperStemStart) * 0.33],
+                [xStem, upperStemStart + (upperStemEnd - upperStemStart) * 0.67],
+                [xStem, upperStemEnd],
+                [xStem, midY - q * 0.35],
+                [xStem, midY],
+                [xTip, midY]
+              ],
+              strokeU
+            );
+
+            // Nửa dưới chữ S đối xứng (từ mũi nhọn giữa xuống đầu móc dưới)
+            driver.drawPolyBezier(
+              [
+                [xTip, midY],
+                [xStem, midY],
+                [xStem, midY + q * 0.35],
+                [xStem, lowerStemStart],
+                [xStem, lowerStemStart + (lowerStemEnd - lowerStemStart) * 0.33],
+                [xStem, lowerStemStart + (lowerStemEnd - lowerStemStart) * 0.67],
+                [xStem, lowerStemEnd],
+                [xStem, botY - q * 0.35],
+                [xStem, botY],
+                [xInner, botY]
+              ],
+              strokeU
+            );
+          }
+        };
+      }
+
+      if (ch === "|" || ch === "‖") {
+        const delimW = ch === "‖" ? Math.round(sizeU * 0.42) : Math.round(sizeU * 0.28);
+        return {
+          width: delimW,
+          draw: (driver, x, topY, botY) => {
+            if (ch === "‖") {
+              driver.drawLine(x + delimW * 0.34, topY, x + delimW * 0.34, botY, strokeU);
+              driver.drawLine(x + delimW * 0.66, topY, x + delimW * 0.66, botY, strokeU);
+            } else {
+              driver.drawLine(x + delimW * 0.50, topY, x + delimW * 0.50, botY, strokeU);
+            }
+          }
+        };
+      }
+
+      return null;
     }
 
     // 1. Tính toán bố cục vector toàn công thức theo đơn vị logical units (20 units = 1 pt)
@@ -6389,6 +6577,46 @@
         for (let i = 1; i < points.length; i++) {
           emitPointRec(54, points[i][0] * PX_PER_U, points[i][1] * PX_PER_U); // EMR_LINETO
         }
+      },
+
+      drawPolyBezier(points, strokeU) {
+        if (!points || points.length < 4 || (points.length - 1) % 3 !== 0) return;
+        ensurePen(strokeU);
+        const count = points.length;
+        const recSize = 28 + count * 8; // EMR_POLYBEZIER (Type 2) luôn chia hết cho 4
+        const rec = makeRec(2, recSize);
+        const dv = rec.dv;
+
+        let minX = widthPx;
+        let minY = heightPx;
+        let maxX = 0;
+        let maxY = 0;
+        const pxPts = new Array(count);
+        for (let i = 0; i < count; i++) {
+          const px = Math.round(points[i][0] * PX_PER_U);
+          const py = Math.round(points[i][1] * PX_PER_U);
+          pxPts[i] = [px, py];
+          if (px < minX) minX = px;
+          if (py < minY) minY = py;
+          if (px > maxX) maxX = px;
+          if (py > maxY) maxY = py;
+        }
+
+        const bLeft = Math.max(0, Math.min(widthPx, minX));
+        const bTop = Math.max(0, Math.min(heightPx, minY));
+        const bRight = Math.max(bLeft, Math.min(widthPx, maxX));
+        const bBottom = Math.max(bTop, Math.min(heightPx, maxY));
+
+        dv.setInt32(8, bLeft, true);
+        dv.setInt32(12, bTop, true);
+        dv.setInt32(16, bRight, true);
+        dv.setInt32(20, bBottom, true);
+        dv.setUint32(24, count, true);
+        for (let i = 0; i < count; i++) {
+          dv.setInt32(28 + i * 8, pxPts[i][0], true);
+          dv.setInt32(28 + i * 8 + 4, pxPts[i][1], true);
+        }
+        pushRecord(rec.buf);
       }
     };
 
@@ -6507,6 +6735,25 @@
         ctx.moveTo(points[0][0] * PX_PER_U, points[0][1] * PX_PER_U);
         for (let i = 1; i < points.length; i++) {
           ctx.lineTo(points[i][0] * PX_PER_U, points[i][1] * PX_PER_U);
+        }
+        ctx.stroke();
+      },
+
+      drawPolyBezier(points, strokeU) {
+        if (!points || points.length < 4 || (points.length - 1) % 3 !== 0) return;
+        ctx.strokeStyle = "#000000";
+        ctx.lineWidth = Math.max(0.85, strokeU * PX_PER_U);
+        ctx.beginPath();
+        ctx.moveTo(points[0][0] * PX_PER_U, points[0][1] * PX_PER_U);
+        for (let i = 1; i + 2 < points.length; i += 3) {
+          ctx.bezierCurveTo(
+            points[i][0] * PX_PER_U,
+            points[i][1] * PX_PER_U,
+            points[i + 1][0] * PX_PER_U,
+            points[i + 1][1] * PX_PER_U,
+            points[i + 2][0] * PX_PER_U,
+            points[i + 2][1] * PX_PER_U
+          );
         }
         ctx.stroke();
       }
