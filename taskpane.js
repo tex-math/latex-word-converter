@@ -4632,12 +4632,12 @@
     const fontSizePt = Number((options && options.fontSizePt) || 12);
     const w = createBinaryWriter(256);
 
-    // 1. MTEF v5 Header chuẩn MathType 7.0
+    // 1. MTEF v5 Header chuẩn MathType 7.4
     w.u8(5); // Byte 0: MTEF version 5
     w.u8(1); // Byte 1: Platform = Windows (1)
     w.u8(0); // Byte 2: Product = MathType (0)
-    w.u8(7); // Byte 3: Product version = MathType 7 (7)
-    w.u8(0); // Byte 4: Product subversion = 0
+    w.u8(7); // Byte 3: Product version = 7 (MathType 7.4)
+    w.u8(4); // Byte 4: Product subversion = 4 (MathType 7.4)
     w.cstr("DSMT4"); // Application key chuẩn Equation.DSMT4
     w.u8(displayMode ? 0 : 1); // 0 = display equation, 1 = inline equation
 
@@ -4990,11 +4990,11 @@
   }
 
   /**
-   * CLSID chuẩn của Design Science / Wiris MathType 7.0 (Equation.DSMT4) theo thứ tự Little-Endian:
-   * {0002CE02-0000-0000-C000-000000000046}
+   * CLSID chuẩn của Design Science / Wiris MathType 7.4 (Equation.DSMT4) theo thứ tự Little-Endian:
+   * {0002CE03-0000-0000-C000-000000000046}
    */
   const MATHTYPE7_CLSID = new Uint8Array([
-    0x02, 0xce, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x03, 0xce, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
     0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46
   ]);
 
@@ -5023,8 +5023,8 @@
   }
 
   /**
-   * Tạo luồng "\x01CompObj" chuẩn OLE2 cho MathType 7.0:
-   * - CLSID: {0002CE02-0000-0000-C000-000000000046}
+   * Tạo luồng "\x01CompObj" chuẩn OLE2 cho MathType 7.4:
+   * - CLSID: {0002CE03-0000-0000-C000-000000000046}
    * - UserType: "MathType 7.0 Equation" (độ dài kèm ký tự null \0 = 22 bytes)
    * - ProgID: "Equation.DSMT4" (độ dài kèm ký tự null \0 = 15 bytes)
    */
@@ -5038,7 +5038,7 @@
     w.u32(0x00000a03); // OS version (Win32)
     w.u32(0xffffffff); // Reserved
 
-    // 16-byte CLSID chuẩn Design Science / Wiris MathType 7.0
+    // 16-byte CLSID chuẩn Design Science / Wiris MathType 7.4 ({0002CE03-...})
     w.bytes(MATHTYPE7_CLSID);
 
     w.u32(userType.length + 1); // Độ dài UserType gồm cả ký tự kết thúc null '\0'
@@ -5797,17 +5797,21 @@
       };
     }
 
-    function layoutSeq(nodes, sizeU) {
+    const STANDARD_STROKE_U = Math.round(0.6 * UNITS_PER_PT); // 0.6pt = 12 Twips chuẩn MathType gốc
+
+    function layoutSeq(nodes, sizeU, ctx) {
+      const curCtx = ctx || { fracDepth: 0, inScript: false };
       const boxes = [];
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
 
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizeU);
+          const baseBox = layoutNode(node, sizeU, curCtx);
           const scriptSizeU = Math.max(100, Math.round(sizeU * 0.64));
-          const subBox = next.sub ? layoutSeq(next.sub, scriptSizeU) : null;
-          const supBox = next.sup ? layoutSeq(next.sup, scriptSizeU) : null;
+          const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true };
+          const subBox = next.sub ? layoutSeq(next.sub, scriptSizeU, scriptCtx) : null;
+          const supBox = next.sup ? layoutSeq(next.sup, scriptSizeU, scriptCtx) : null;
           const scriptW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
           const supRaise = Math.round(sizeU * 0.42);
           const subDrop = Math.round(sizeU * 0.26);
@@ -5827,7 +5831,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizeU));
+          boxes.push(layoutNode(node, sizeU, curCtx));
         }
       }
 
@@ -5854,8 +5858,9 @@
       };
     }
 
-    function layoutNode(node, sizeU) {
+    function layoutNode(node, sizeU, ctx) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
+      const curCtx = ctx || { fracDepth: 0, inScript: false };
 
       switch (node.kind) {
         case "char": {
@@ -5898,12 +5903,13 @@
         }
 
         case "group":
-          return layoutSeq(node.items || [], sizeU);
+          return layoutSeq(node.items || [], sizeU, curCtx);
 
         case "script": {
           const scriptSizeU = Math.max(100, Math.round(sizeU * 0.64));
-          const subBox = node.sub ? layoutSeq(node.sub, scriptSizeU) : null;
-          const supBox = node.sup ? layoutSeq(node.sup, scriptSizeU) : null;
+          const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true };
+          const subBox = node.sub ? layoutSeq(node.sub, scriptSizeU, scriptCtx) : null;
+          const supBox = node.sup ? layoutSeq(node.sup, scriptSizeU, scriptCtx) : null;
           const w = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
           const supRaise = Math.round(sizeU * 0.42);
           const subDrop = Math.round(sizeU * 0.26);
@@ -5919,16 +5925,21 @@
         }
 
         case "frac": {
-          const childSizeU = Math.max(120, Math.round(sizeU * 0.88));
-          const numBox = layoutSeq(node.num || [], childSizeU);
-          const denBox = layoutSeq(node.den || [], childSizeU);
+          // Chuẩn MathType gốc: phân số bậc 1 giữ nguyên 100% cỡ chữ (1.0x = 12pt);
+          // chỉ thu nhỏ còn 0.75x khi là phân số lồng nhau hoặc nằm trong chỉ số/số mũ.
+          const isNestedOrScript = curCtx.fracDepth > 0 || curCtx.inScript;
+          const fracScale = isNestedOrScript ? 0.75 : 1.0;
+          const childSizeU = Math.max(100, Math.round(sizeU * fracScale));
+          const childCtx = { fracDepth: curCtx.fracDepth + 1, inScript: curCtx.inScript };
+          const numBox = layoutSeq(node.num || [], childSizeU, childCtx);
+          const denBox = layoutSeq(node.den || [], childSizeU, childCtx);
           const barPad = Math.round(sizeU * 0.16);
           const sideMargin = Math.round(sizeU * 0.08);
           const barW = Math.max(numBox.width, denBox.width) + barPad * 2;
           // Trục toán học (ngang giữa dấu '=' và gạch phân số) nằm trên baseline 0.30 * sizeU
           const axisOffset = Math.round(sizeU * 0.30);
           const gap = Math.round(sizeU * 0.14);
-          const strokeU = Math.max(10, Math.round(sizeU * 0.055));
+          const strokeU = STANDARD_STROKE_U; // 0.6pt = 12 Twips chuẩn MathType gốc
           const ascent = axisOffset + gap + numBox.descent + numBox.ascent;
           const descent = Math.max(Math.round(sizeU * 0.24), gap + denBox.ascent + denBox.descent - axisOffset);
 
@@ -5947,13 +5958,16 @@
         }
 
         case "root": {
-          const bodyBox = layoutSeq(node.body || [], sizeU);
+          const bodyBox = layoutSeq(node.body || [], sizeU, curCtx);
           const degSizeU = Math.max(96, Math.round(sizeU * 0.56));
-          const degBox = node.deg && node.deg.length > 0 ? layoutSeq(node.deg, degSizeU) : null;
+          const degBox =
+            node.deg && node.deg.length > 0
+              ? layoutSeq(node.deg, degSizeU, { fracDepth: curCtx.fracDepth, inScript: true })
+              : null;
           const radW = Math.round(sizeU * 0.58);
           const degW = degBox ? Math.max(0, degBox.width - Math.round(radW * 0.42)) : 0;
           const topPad = Math.round(sizeU * 0.18);
-          const strokeU = Math.max(10, Math.round(sizeU * 0.055));
+          const strokeU = STANDARD_STROKE_U; // 0.6pt = 12 Twips chuẩn MathType gốc
           const ascent = Math.max(bodyBox.ascent + topPad, degBox ? degBox.ascent + Math.round(sizeU * 0.54) : 0);
           const descent = Math.max(bodyBox.descent, Math.round(sizeU * 0.22));
           const tailPad = Math.round(sizeU * 0.12);
@@ -5985,7 +5999,7 @@
         }
 
         case "fence": {
-          const bodyBox = layoutSeq(node.body || [], sizeU);
+          const bodyBox = layoutSeq(node.body || [], sizeU, curCtx);
           const left = node.left && node.left !== "." ? node.left : "";
           const right = node.right && node.right !== "." ? node.right : "";
           const vPad = Math.round(sizeU * 0.06);
@@ -6033,9 +6047,10 @@
           const sym = symMap[node.op] || "∫";
           const bigSizeU = Math.round(sizeU * 1.55);
           const limSizeU = Math.max(96, Math.round(sizeU * 0.62));
+          const limCtx = { fracDepth: curCtx.fracDepth, inScript: true };
           const symBox = measureTextRun(sym, bigSizeU, false, false);
-          const subBox = node.sub ? layoutSeq(node.sub, limSizeU) : null;
-          const supBox = node.sup ? layoutSeq(node.sup, limSizeU) : null;
+          const subBox = node.sub ? layoutSeq(node.sub, limSizeU, limCtx) : null;
+          const supBox = node.sup ? layoutSeq(node.sup, limSizeU, limCtx) : null;
           const isInt = (node.op || "").indexOf("int") !== -1;
 
           if (isInt) {
@@ -6084,7 +6099,8 @@
 
         case "lim": {
           const limBox = measureTextRun("lim", sizeU, false, false);
-          const subBox = node.sub ? layoutSeq(node.sub, Math.max(96, Math.round(sizeU * 0.62))) : null;
+          const limCtx = { fracDepth: curCtx.fracDepth, inScript: true };
+          const subBox = node.sub ? layoutSeq(node.sub, Math.max(96, Math.round(sizeU * 0.62)), limCtx) : null;
           const colW = Math.max(limBox.width, subBox ? subBox.width : 0);
           const vGap = Math.round(sizeU * 0.08);
           return {
@@ -6101,8 +6117,8 @@
         }
 
         case "accent": {
-          const bodyBox = layoutSeq(node.body || [], sizeU);
-          const strokeU = Math.max(10, Math.round(sizeU * 0.055));
+          const bodyBox = layoutSeq(node.body || [], sizeU, curCtx);
+          const strokeU = STANDARD_STROKE_U; // 0.6pt = 12 Twips chuẩn MathType gốc
           const extraTop = node.cmd === "underline" ? 0 : Math.round(sizeU * 0.30);
           const extraBot = node.cmd === "underline" ? Math.round(sizeU * 0.22) : 0;
           const pad = Math.round(sizeU * 0.06);
@@ -6148,7 +6164,7 @@
 
         case "env": {
           const cellSizeU = Math.max(120, Math.round(sizeU * 0.92));
-          const rows = (node.rows || []).map((r) => r.map((cell) => layoutSeq(cell, cellSizeU)));
+          const rows = (node.rows || []).map((r) => r.map((cell) => layoutSeq(cell, cellSizeU, curCtx)));
           const rowCount = rows.length || 1;
           const colCount = Math.max(1, ...rows.map((r) => r.length));
           const colWidths = new Array(colCount).fill(0);
@@ -6236,13 +6252,13 @@
     }
 
     /**
-     * Vẽ các dấu ngoặc cao (tall delimiters: (, ), [, ], {, }, |, ‖) bằng đường nét vector mảnh cố định (~0.8pt)
+     * Vẽ các dấu ngoặc cao (tall delimiters: (, ), [, ], {, }, |, ‖) bằng đường nét vector mảnh cố định 0.6pt (12 Twips)
      * (EMR_POLYBEZIER / ctx.bezierCurveTo và đường thẳng vuông góc) thay vì phóng to fontSize,
-     * đảm bảo nét thanh mảnh, sắc nét giống hệt MathType / LaTeX Computer Modern.
+     * đảm bảo nét thanh mảnh, sắc nét đồng đều với nét gạch ngang phân số của MathType gốc.
      */
     function makeVectorDelimiterBox(rawDelim, totalH, sizeU) {
       const ch = rawDelim === "\\{" ? "{" : rawDelim === "\\}" ? "}" : rawDelim === "\\|" ? "‖" : rawDelim;
-      const strokeU = Math.round(0.80 * UNITS_PER_PT); // Độ dày nét cố định 0.8pt (tương đương nét gạch phân số)
+      const strokeU = STANDARD_STROKE_U; // Độ dày nét cố định 0.6pt = 12 Twips chuẩn MathType gốc
       const h = Math.max(sizeU, totalH);
 
       if (ch === "(" || ch === ")") {
@@ -6375,8 +6391,8 @@
       return null;
     }
 
-    // 1. Tính toán bố cục vector toàn công thức theo đơn vị logical units (20 units = 1 pt)
-    const rootBox = layoutSeq(astNodes, baseSizeU);
+    // 1. Tính toán bố cục vector toàn công thức theo đơn vị logical units (20 units = 1 pt = 1440 DPI Twips)
+    const rootBox = layoutSeq(astNodes, baseSizeU, { fracDepth: 0, inScript: false });
     const padX = Math.round(baseSizeU * 0.14);
     const padY = Math.round(baseSizeU * 0.10);
     const widthU = Math.max(120, Math.ceil(rootBox.width + padX * 2));
@@ -6388,7 +6404,7 @@
     const heightPt = Number((heightU / UNITS_PER_PT).toFixed(2));
     const depthPt = Number((depthU / UNITS_PER_PT).toFixed(2));
 
-    // Quy đổi chuẩn 96 DPI (1 pt = 96/72 px) dùng cho MM_TEXT của Windows GDI và Canvas 2D
+    // Quy đổi chuẩn 96 DPI (1 pt = 96/72 px) dùng cho Canvas 2D PNG chế độ nét cao
     const PX_PER_PT = 96 / 72;
     const PX_PER_U = PX_PER_PT / UNITS_PER_PT;
     const widthPx = Math.max(8, Math.round(widthPt * PX_PER_PT));
@@ -6399,6 +6415,7 @@
       padX,
       padY,
       baselineY,
+      UNITS_PER_PT,
       widthU,
       heightU,
       widthPt,
@@ -6411,13 +6428,13 @@
   }
 
   /**
-   * Tạo tệp ảnh vector nhị phân MS-EMF (Enhanced Metafile) chuẩn Windows GDI 96 DPI (MM_TEXT):
-   * - EMR_HEADER (108 bytes): rclBounds [0,0,widthPx,heightPx], rclFrame [0,0,round(widthPt*35.2778),round(heightPt*35.2778)],
-   *   szlDevice [1920,1080], szlMillimeters [508,286], szlMicrometers [508000,286000].
-   * - Thiết lập trước khi vẽ: EMR_SETMAPMODE (17, MM_TEXT=1), EMR_SETBKMODE (18, TRANSPARENT=1),
-   *   EMR_SETTEXTCOLOR (24, 0x00000000), EMR_SETTEXTALIGN (22, TA_LEFT|TA_BASELINE=24).
-   * - EMR_EXTTEXTOUTW (84): GM_COMPATIBLE (1), exScale=1.0, eyScale=1.0, offString=76, offDx=0, 4-byte padded UTF-16LE.
-   * - Chọn font Times New Roman trước khi vẽ và trả lại STOCK_OBJECT trước khi EMR_DELETEOBJECT.
+   * Tạo tệp ảnh vector nhị phân MS-EMF (Enhanced Metafile) chuẩn Windows GDI 1440 DPI (Twips, 1 pt = 20 Twips):
+   * - EMR_HEADER (108 bytes): rclBounds [0,0,round(widthPt*20),round(heightPt*20)],
+   *   rclFrame [0,0,round(widthPt*35.2778),round(heightPt*35.2778)] (0.01mm HIMETRIC giữ nguyên kích thước hiển thị),
+   *   szlDevice [14400,14400], szlMillimeters [254,254], szlMicrometers [254000,254000].
+   * - EMR_EXTCREATEFONTINDIRECTW: lfHeight = -Math.round(fontSizePt * 20), lfOutPrecision = 4 (OUT_TT_PRECIS),
+   *   lfQuality = 4 (ANTIALIASED_QUALITY), đa font Times New Roman + Cambria Math (DEFAULT_CHARSET = 1).
+   * - Nét vẽ vector phân số/ngoặc mảnh chuẩn 0.6pt = 12 Twips, khử răng cưa hoàn toàn trên Word Windows.
    */
   function buildEmfBase64(astNodes, fontSizePt, displayMode) {
     const layout = layoutAstVectorMetrics(astNodes, fontSizePt, displayMode);
@@ -6425,13 +6442,19 @@
       rootBox,
       padX,
       baselineY,
+      UNITS_PER_PT,
       widthPt,
       heightPt,
       depthPt,
       widthPx,
-      heightPx,
-      PX_PER_U
+      heightPx
     } = layout;
+
+    // Hệ tọa độ logic EMF 1440 DPI (1 pt = 20 Twips) -> triệt tiêu hoàn toàn răng cưa vector
+    const SCALE = 20;
+    const TWIPS_PER_U = SCALE / (UNITS_PER_PT || 20); // = 1 khi UNITS_PER_PT = 20
+    const widthTwips = Math.max(20, Math.round(widthPt * SCALE));
+    const heightTwips = Math.max(20, Math.round(heightPt * SCALE));
 
     // Bộ ghi bản ghi nhị phân MS-EMF (4-byte aligned records)
     const chunks = [];
@@ -6476,12 +6499,12 @@
     // Bản ghi 0: EMR_HEADER (108 bytes — sẽ cập nhật nBytes, nRecords, nHandles ở bước cuối)
     const headerRec = makeRec(1, 108);
     const hdv = headerRec.dv;
-    // rclBounds (inclusive pixel bounds ở 96 DPI)
+    // rclBounds (logical bounds theo hệ 1440 DPI Twips: 1 pt = 20 Twips)
     hdv.setInt32(8, 0, true);
     hdv.setInt32(12, 0, true);
-    hdv.setInt32(16, widthPx, true);
-    hdv.setInt32(20, heightPx, true);
-    // rclFrame (0.01 mm HIMETRIC: 1 pt = 35.2778)
+    hdv.setInt32(16, widthTwips, true);
+    hdv.setInt32(20, heightTwips, true);
+    // rclFrame (0.01 mm HIMETRIC: 1 pt = 35.2778 -> giữ nguyên kích thước hiển thị chuẩn trên Word)
     const frameW = Math.max(1, Math.round(widthPt * 35.2778));
     const frameH = Math.max(1, Math.round(heightPt * 35.2778));
     hdv.setInt32(24, 0, true);
@@ -6491,14 +6514,14 @@
     // dSignature = " EMF" (0x464D4520), nVersion = 0x00010000
     hdv.setUint32(40, 0x464d4520, true);
     hdv.setUint32(44, 0x00010000, true);
-    // szlDevice = [1920, 1080], szlMillimeters = [508, 286] (chuẩn 96 DPI)
-    hdv.setInt32(72, 1920, true);
-    hdv.setInt32(76, 1080, true);
-    hdv.setInt32(80, 508, true);
-    hdv.setInt32(84, 286, true);
-    // szlMicrometers = [508000, 286000] (khớp szlMillimeters * 1000)
-    hdv.setInt32(100, 508000, true);
-    hdv.setInt32(104, 286000, true);
+    // szlDevice = [14400, 14400], szlMillimeters = [254, 254] (chuẩn 1440 DPI = 14400 / 10 inch)
+    hdv.setInt32(72, 14400, true);
+    hdv.setInt32(76, 14400, true);
+    hdv.setInt32(80, 254, true);
+    hdv.setInt32(84, 254, true);
+    // szlMicrometers = [254000, 254000] (khớp szlMillimeters * 1000)
+    hdv.setInt32(100, 254000, true);
+    hdv.setInt32(104, 254000, true);
     pushRecord(headerRec.buf);
 
     // Các bản ghi thiết lập GDI bắt buộc trước khi vẽ
@@ -6507,7 +6530,7 @@
     emitU32Rec(24, 0x00000000); // EMR_SETTEXTCOLOR (RGB Black)
     emitU32Rec(22, 24);         // EMR_SETTEXTALIGN (TA_LEFT | TA_BASELINE = 24)
 
-    // Quản lý đa handle GDI (Times New Roman + Cambria Math cho ký hiệu toán học & pen nét vẽ)
+    // Quản lý đa handle GDI (Times New Roman + Cambria Math cho ký hiệu toán học & pen nét vẽ Twips)
     let nextHandle = 1;
     const allocatedHandles = [];
     const fontHandles = new Map();
@@ -6521,8 +6544,8 @@
 
     function ensureFont(sizeU, italic, bold, fontFamily) {
       const faceName = fontFamily || "Times New Roman";
-      const heightPxFont = Math.max(8, Math.round(sizeU * PX_PER_U));
-      const key = faceName + "_" + heightPxFont + "_" + (italic ? 1 : 0) + "_" + (bold ? 1 : 0);
+      const heightTwipsFont = Math.max(40, Math.round((sizeU / (UNITS_PER_PT || 20)) * SCALE));
+      const key = faceName + "_" + heightTwipsFont + "_" + (italic ? 1 : 0) + "_" + (bold ? 1 : 0);
       let handle = fontHandles.get(key);
       if (!handle) {
         handle = nextHandle++;
@@ -6533,7 +6556,7 @@
         const rec = makeRec(82, 332);
         const dv = rec.dv;
         dv.setUint32(8, handle, true);
-        dv.setInt32(12, -heightPxFont, true);    // lfHeight âm = chiều cao ký tự theo pixel 96 DPI
+        dv.setInt32(12, -heightTwipsFont, true); // lfHeight = -Math.round(fontSizePt * 20) khớp 100% 12pt (240 Twips)
         dv.setInt32(16, 0, true);                // lfWidth = 0
         dv.setInt32(20, 0, true);                // lfEscapement
         dv.setInt32(24, 0, true);                // lfOrientation
@@ -6542,9 +6565,9 @@
         dv.setUint8(33, 0);                      // lfUnderline
         dv.setUint8(34, 0);                      // lfStrikeOut
         dv.setUint8(35, 1);                      // lfCharSet = DEFAULT_CHARSET (1)
-        dv.setUint8(36, 0);                      // lfOutPrecision
-        dv.setUint8(37, 0);                      // lfClipPrecision
-        dv.setUint8(38, 4);                      // lfQuality = ANTIALIASED_QUALITY
+        dv.setUint8(36, 4);                      // lfOutPrecision = OUT_TT_PRECIS (4)
+        dv.setUint8(37, 0);                      // lfClipPrecision = CLIP_DEFAULT_PRECIS (0)
+        dv.setUint8(38, 4);                      // lfQuality = ANTIALIASED_QUALITY (4)
         dv.setUint8(39, 0x12);                   // lfPitchAndFamily = VARIABLE_PITCH | FF_ROMAN
         writeUtf16Fixed(dv, 40, faceName, 32);
         writeUtf16Fixed(dv, 104, faceName, 64);
@@ -6564,11 +6587,11 @@
     }
 
     function ensurePen(strokeU) {
-      const wPx = Math.max(1, Math.round(strokeU * PX_PER_U));
-      let handle = penHandles.get(wPx);
+      const wTwips = Math.max(6, Math.round(strokeU * TWIPS_PER_U)); // Chuẩn 0.6pt = 12 Twips
+      let handle = penHandles.get(wTwips);
       if (!handle) {
         handle = nextHandle++;
-        penHandles.set(wPx, handle);
+        penHandles.set(wTwips, handle);
         allocatedHandles.push(handle);
 
         // EMR_CREATEPEN (Type 38, 28 bytes)
@@ -6576,7 +6599,7 @@
         const dv = rec.dv;
         dv.setUint32(8, handle, true);
         dv.setUint32(12, 0, true);          // PS_SOLID
-        dv.setInt32(16, wPx, true);         // Width.x (pixel)
+        dv.setInt32(16, wTwips, true);      // Width.x (1440 DPI Twips: 0.6pt = 12)
         dv.setInt32(20, 0, true);           // Width.y
         dv.setUint32(24, 0x00000000, true); // RGB Black
         pushRecord(rec.buf);
@@ -6603,17 +6626,17 @@
       // EMR_EXTTEXTOUTW (Type 84)
       const rec = makeRec(84, recSize);
       const dv = rec.dv;
-      const rx = Math.round(rxU * PX_PER_U);
-      const ry = Math.round(ryU * PX_PER_U);
-      const sizePx = Math.max(8, Math.round(sizeU * PX_PER_U));
-      const runWPx = Math.max(4, Math.round(subRunWU * PX_PER_U));
+      const rx = Math.round(rxU * TWIPS_PER_U);
+      const ry = Math.round(ryU * TWIPS_PER_U);
+      const sizeTwips = Math.max(40, Math.round(sizeU * TWIPS_PER_U));
+      const runWTwips = Math.max(20, Math.round(subRunWU * TWIPS_PER_U));
 
-      const bLeft = Math.max(0, Math.min(widthPx, rx));
-      const bTop = Math.max(0, Math.min(heightPx, ry - sizePx));
-      const bRight = Math.max(bLeft, Math.min(widthPx, rx + runWPx));
-      const bBottom = Math.max(bTop, Math.min(heightPx, ry + Math.round(sizePx * 0.35)));
+      const bLeft = Math.max(0, Math.min(widthTwips, rx));
+      const bTop = Math.max(0, Math.min(heightTwips, ry - sizeTwips));
+      const bRight = Math.max(bLeft, Math.min(widthTwips, rx + runWTwips));
+      const bBottom = Math.max(bTop, Math.min(heightTwips, ry + Math.round(sizeTwips * 0.35)));
 
-      // rclBounds
+      // rclBounds (1440 DPI Twips)
       dv.setInt32(8, bLeft, true);
       dv.setInt32(12, bTop, true);
       dv.setInt32(16, bRight, true);
@@ -6622,8 +6645,8 @@
       dv.setFloat32(28, 1.0, true);      // exScale = 1.0
       dv.setFloat32(32, 1.0, true);      // eyScale = 1.0
       // EmrText header (bắt đầu tại byte 36, dài đúng 40 bytes -> kết thúc tại byte 76)
-      dv.setInt32(36, rx, true);         // Reference.x
-      dv.setInt32(40, ry, true);         // Reference.y (TA_BASELINE)
+      dv.setInt32(36, rx, true);         // Reference.x (Twips)
+      dv.setInt32(40, ry, true);         // Reference.y (TA_BASELINE, Twips)
       dv.setUint32(44, nChars, true);    // nChars
       dv.setUint32(48, offString, true); // offString = 76
       dv.setUint32(52, 0, true);         // fOptions = 0
@@ -6668,16 +6691,16 @@
 
       drawLine(x1, y1, x2, y2, strokeU) {
         ensurePen(strokeU);
-        emitPointRec(27, x1 * PX_PER_U, y1 * PX_PER_U); // EMR_MOVETOEX
-        emitPointRec(54, x2 * PX_PER_U, y2 * PX_PER_U); // EMR_LINETO
+        emitPointRec(27, x1 * TWIPS_PER_U, y1 * TWIPS_PER_U); // EMR_MOVETOEX
+        emitPointRec(54, x2 * TWIPS_PER_U, y2 * TWIPS_PER_U); // EMR_LINETO
       },
 
       drawPolyline(points, strokeU) {
         if (!points || points.length < 2) return;
         ensurePen(strokeU);
-        emitPointRec(27, points[0][0] * PX_PER_U, points[0][1] * PX_PER_U); // EMR_MOVETOEX
+        emitPointRec(27, points[0][0] * TWIPS_PER_U, points[0][1] * TWIPS_PER_U); // EMR_MOVETOEX
         for (let i = 1; i < points.length; i++) {
-          emitPointRec(54, points[i][0] * PX_PER_U, points[i][1] * PX_PER_U); // EMR_LINETO
+          emitPointRec(54, points[i][0] * TWIPS_PER_U, points[i][1] * TWIPS_PER_U); // EMR_LINETO
         }
       },
 
@@ -6689,25 +6712,25 @@
         const rec = makeRec(2, recSize);
         const dv = rec.dv;
 
-        let minX = widthPx;
-        let minY = heightPx;
+        let minX = widthTwips;
+        let minY = heightTwips;
         let maxX = 0;
         let maxY = 0;
-        const pxPts = new Array(count);
+        const twipsPts = new Array(count);
         for (let i = 0; i < count; i++) {
-          const px = Math.round(points[i][0] * PX_PER_U);
-          const py = Math.round(points[i][1] * PX_PER_U);
-          pxPts[i] = [px, py];
+          const px = Math.round(points[i][0] * TWIPS_PER_U);
+          const py = Math.round(points[i][1] * TWIPS_PER_U);
+          twipsPts[i] = [px, py];
           if (px < minX) minX = px;
           if (py < minY) minY = py;
           if (px > maxX) maxX = px;
           if (py > maxY) maxY = py;
         }
 
-        const bLeft = Math.max(0, Math.min(widthPx, minX));
-        const bTop = Math.max(0, Math.min(heightPx, minY));
-        const bRight = Math.max(bLeft, Math.min(widthPx, maxX));
-        const bBottom = Math.max(bTop, Math.min(heightPx, maxY));
+        const bLeft = Math.max(0, Math.min(widthTwips, minX));
+        const bTop = Math.max(0, Math.min(heightTwips, minY));
+        const bRight = Math.max(bLeft, Math.min(widthTwips, maxX));
+        const bBottom = Math.max(bTop, Math.min(heightTwips, maxY));
 
         dv.setInt32(8, bLeft, true);
         dv.setInt32(12, bTop, true);
@@ -6715,14 +6738,14 @@
         dv.setInt32(20, bBottom, true);
         dv.setUint32(24, count, true);
         for (let i = 0; i < count; i++) {
-          dv.setInt32(28 + i * 8, pxPts[i][0], true);
-          dv.setInt32(28 + i * 8 + 4, pxPts[i][1], true);
+          dv.setInt32(28 + i * 8, twipsPts[i][0], true);
+          dv.setInt32(28 + i * 8 + 4, twipsPts[i][1], true);
         }
         pushRecord(rec.buf);
       }
     };
 
-    // Vẽ toàn bộ cây công thức toán học ra các bản ghi vector EMF
+    // Vẽ toàn bộ cây công thức toán học ra các bản ghi vector EMF 1440 DPI
     rootBox.draw(emfDriver, padX, baselineY);
 
     // Chọn lại STOCK_OBJECT trước khi EMR_DELETEOBJECT để giải phóng sạch handle GDI
@@ -6761,7 +6784,9 @@
       heightPt,
       depthPt,
       widthPx,
-      heightPx
+      heightPx,
+      widthTwips,
+      heightTwips
     };
   }
 
@@ -6849,7 +6874,7 @@
 
       drawLine(x1, y1, x2, y2, strokeU) {
         ctx.strokeStyle = "#000000";
-        ctx.lineWidth = Math.max(0.85, strokeU * PX_PER_U);
+        ctx.lineWidth = Math.max(0.75, strokeU * PX_PER_U);
         ctx.beginPath();
         ctx.moveTo(x1 * PX_PER_U, y1 * PX_PER_U);
         ctx.lineTo(x2 * PX_PER_U, y2 * PX_PER_U);
@@ -6859,7 +6884,7 @@
       drawPolyline(points, strokeU) {
         if (!points || points.length < 2) return;
         ctx.strokeStyle = "#000000";
-        ctx.lineWidth = Math.max(0.85, strokeU * PX_PER_U);
+        ctx.lineWidth = Math.max(0.75, strokeU * PX_PER_U);
         ctx.beginPath();
         ctx.moveTo(points[0][0] * PX_PER_U, points[0][1] * PX_PER_U);
         for (let i = 1; i < points.length; i++) {
@@ -6871,7 +6896,7 @@
       drawPolyBezier(points, strokeU) {
         if (!points || points.length < 4 || (points.length - 1) % 3 !== 0) return;
         ctx.strokeStyle = "#000000";
-        ctx.lineWidth = Math.max(0.85, strokeU * PX_PER_U);
+        ctx.lineWidth = Math.max(0.75, strokeU * PX_PER_U);
         ctx.beginPath();
         ctx.moveTo(points[0][0] * PX_PER_U, points[0][1] * PX_PER_U);
         for (let i = 1; i + 2 < points.length; i += 3) {
