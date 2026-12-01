@@ -4625,70 +4625,25 @@
   }
 
   /**
-   * Bộ mã hóa nhị phân MTEF v5 (MathType Equation Format 5) từ cây AST.
+   * Bộ mã hóa nhị phân MTEF v5 (MathType Equation Format 5) sạch và tối giản từ cây AST:
+   * - 5 byte Header: [5, 1, 0, 7, 0] (MTEF v5, Windows, MathType 7.0) + "DSMT7\0" + equationOptions
+   * - Đặt bản ghi SIZE (FULL = 10) ngay trước dòng công thức chính
+   * - Mọi bản ghi LINE / TMPL / PILE / MATRIX đóng chuẩn bằng END (0x00) và kết thúc toàn luồng bằng END (0x00)
    */
   function encodeAstToMtefV5(astNodes, options) {
     const displayMode = Boolean(options && options.displayMode);
-    const fontSizePt = Number((options && options.fontSizePt) || 12);
     const w = createBinaryWriter(256);
 
-    // 1. MTEF v5 Header chuẩn MathType 7.4
+    // 1. MTEF v5 Header sạch chuẩn Design Science MathType 7.4
     w.u8(5); // Byte 0: MTEF version 5
     w.u8(1); // Byte 1: Platform = Windows (1)
     w.u8(0); // Byte 2: Product = MathType (0)
-    w.u8(7); // Byte 3: Product version = 7 (MathType 7.4)
-    w.u8(4); // Byte 4: Product subversion = 4 (MathType 7.4)
-    w.cstr("DSMT4"); // Application key chuẩn Equation.DSMT4
+    w.u8(7); // Byte 3: Product version = 7
+    w.u8(0); // Byte 4: Product subversion = 0
+    w.cstr("DSMT7"); // Chuỗi tên ứng dụng kết thúc bằng 0x00
     w.u8(displayMode ? 0 : 1); // 0 = display equation, 1 = inline equation
 
-    // 2. FONT_DEF (record 17): Times New Roman (encDef=1 MTCode) & Symbol (encDef=3 Symbol)
-    w.u8(17); // FONT_DEF #1
-    w.u8(1);  // encDefIndex = 1 (MTCode)
-    w.cstr("Times New Roman");
-
-    w.u8(17); // FONT_DEF #2
-    w.u8(3);  // encDefIndex = 3 (Symbol — chuẩn MTEF v5)
-    w.cstr("Symbol");
-
-    // 3. EQN_PREFS (record 18): thiết lập cỡ chữ mặc định (vd: 12pt) và bảng kiểu chữ Times New Roman
-    w.u8(18); // EQN_PREFS
-    w.u8(0);  // options
-    w.u8(7);  // 7 mức cỡ chữ chuẩn MathType
-    w.bytes(
-      encodeMtefDimensionArray([
-        [2, String(fontSizePt)], // Full (12pt)
-        [4, "58"],               // Subscript (58%)
-        [4, "42"],               // Sub-subscript (42%)
-        [4, "150"],              // Symbol (150%)
-        [4, "100"],              // Sub-symbol (100%)
-        [4, "75"],               // User 1 (75%)
-        [4, "150"]               // User 2 (150%)
-      ])
-    );
-
-    w.u8(0); // spaces count (dùng mặc định của MathType)
-
-    // 11 styles chuẩn: [fontDefIndex, charStyle (0=plain, 1=bold, 2=italic)]
-    const styles = [
-      [1, 0], // 1: Text (Times New Roman regular)
-      [1, 0], // 2: Function (Times New Roman regular)
-      [1, 2], // 3: Variable (Times New Roman italic)
-      [2, 2], // 4: L.C. Greek (Symbol italic)
-      [2, 0], // 5: U.C. Greek (Symbol regular)
-      [2, 0], // 6: Symbol (Symbol regular)
-      [1, 1], // 7: Vector/Matrix (Times New Roman bold)
-      [1, 0], // 8: Number (Times New Roman regular)
-      [1, 0], // 9: User 1
-      [1, 0], // 10: User 2
-      [2, 0]  // 11: MT Extra / Symbol
-    ];
-    w.u8(styles.length);
-    styles.forEach(([fontDef, charStyle]) => {
-      w.u8(fontDef);
-      w.u8(charStyle);
-    });
-
-    // 4. Đặt kích thước hiện tại về FULL (record 10)
+    // 2. Đặt bản ghi SIZE (FULL = record 10) ngay trước nội dung chính
     w.u8(10);
 
     function writeChar(code, typeface) {
@@ -4999,81 +4954,109 @@
   ]);
 
   /**
+   * Đệm luồng dữ liệu nhị phân bằng byte 0x00 lên tối thiểu 4096 bytes (bội số của 512 bytes)
+   * để mọi luồng trong tệp OLE2 CFBF đều nằm hoàn toàn trong các FAT Sector chuẩn (không dùng MiniFAT).
+   */
+  function padStreamToFat4096(rawBytes) {
+    const paddedLen = Math.max(4096, Math.ceil(rawBytes.length / 512) * 512);
+    const out = new Uint8Array(paddedLen); // Khởi tạo toàn bộ bằng 0x00
+    out.set(rawBytes, 0);
+    return out;
+  }
+
+  /**
    * Đóng gói luồng byte MTEF v5 vào cấu trúc chuẩn luồng "Equation Native"
-   * (Header 28-byte EQNOLEFILEHDR chuẩn Design Science MathType:
-   *  cbHdr = 28, version = 0x00020000, cf = 0x0008, cbObject = độ dài MTEF thực tế, nReserved[4]).
-   * Tự động đệm thêm byte 0x00 ở cuối để tổng dung lượng luồng đạt tối thiểu 4096 bytes,
-   * đảm bảo luồng nằm hoàn toàn trong các FAT Sector 512-byte chuẩn (không dùng MiniFAT).
+   * (Header 28-byte EQNOLEFILEHDR chuẩn Design Science MathType 7.4:
+   *  cbHdr = 28, version = 0x00020000, cf = 0xC10C, cbObject = độ dài MTEF thực tế, reserved1..4 = 0).
+   * Đệm đủ tối thiểu 4096 bytes (bội số 512 bytes) để lưu hoàn toàn trong FAT Sector chuẩn.
    */
   function wrapMtefInEquationNative(mtefBytes) {
     const rawLen = 28 + mtefBytes.length;
     const paddedLen = Math.max(4096, Math.ceil(rawLen / 512) * 512);
     const out = new Uint8Array(paddedLen); // Mặc định khởi tạo toàn bộ là 0x00
     const dv = new DataView(out.buffer);
-    dv.setUint16(0, 28, true);               // cbHdr = 28 bytes
-    dv.setUint32(2, 0x00020000, true);       // version = 2.0 (0x00020000)
-    dv.setUint16(6, 0x0008, true);           // cf = 0x0008 (chuẩn Design Science MathType)
-    dv.setUint32(8, mtefBytes.length, true); // cbObject = độ dài thực tế của mảng MTEF v5
-    dv.setUint32(12, 0, true);               // nReserved1
-    dv.setUint32(16, 0, true);               // nReserved2
-    dv.setUint32(20, 0, true);               // nReserved3
-    dv.setUint32(24, 0, true);               // nReserved4
+    dv.setUint16(0, 28, true);               // cbHdr = 28 bytes (0x1C, 0x00)
+    dv.setUint32(2, 0x00020000, true);       // version = 0x00020000 (0x00, 0x00, 0x02, 0x00)
+    dv.setUint16(6, 0xc10c, true);           // cf = 0xC10C (chuẩn Design Science MathType)
+    dv.setUint32(8, mtefBytes.length, true); // cbObject = đúng độ dài thực tế của mảng MTEF v5 (không tính padding)
+    dv.setUint32(12, 0, true);               // reserved1
+    dv.setUint32(16, 0, true);               // reserved2
+    dv.setUint32(20, 0, true);               // reserved3
+    dv.setUint32(24, 0, true);               // reserved4
     out.set(mtefBytes, 28);
     return out;
   }
 
   /**
-   * Tạo luồng "\x01CompObj" chuẩn OLE2 cho MathType 7.4:
+   * Tạo luồng "\x01CompObj" chuẩn OLE2 cho MathType 7.4 (đệm đủ 4096 bytes vào FAT Sector):
+   * - Header: 01 00 FE FF 03 0A 00 00 FF FF FF FF
    * - CLSID: {0002CE03-0000-0000-C000-000000000046}
-   * - UserType: "MathType 7.0 Equation" (độ dài kèm ký tự null \0 = 22 bytes)
-   * - ProgID: "Equation.DSMT4" (độ dài kèm ký tự null \0 = 15 bytes)
+   * - UserType: "MathType 7.0 Equation\0"
+   * - ClipboardFormat: "Equation Native\0"
+   * - ProgID: "Equation.DSMT4\0"
    */
   function buildCompObjStream() {
-    const w = createBinaryWriter(128);
+    const w = createBinaryWriter(160);
     const userType = "MathType 7.0 Equation";
+    const clipFormat = "Equation Native";
     const progId = "Equation.DSMT4";
 
-    w.u16(0x0001); // Version
-    w.u16(0xfffe); // Byte order (little-endian)
-    w.u32(0x00000a03); // OS version (Win32)
-    w.u32(0xffffffff); // Reserved
+    // Header chuẩn 12 bytes: 01 00 FE FF 03 0A 00 00 FF FF FF FF
+    w.bytes(new Uint8Array([
+      0x01, 0x00, 0xfe, 0xff,
+      0x03, 0x0a, 0x00, 0x00,
+      0xff, 0xff, 0xff, 0xff
+    ]));
 
     // 16-byte CLSID chuẩn Design Science / Wiris MathType 7.4 ({0002CE03-...})
     w.bytes(MATHTYPE7_CLSID);
 
-    w.u32(userType.length + 1); // Độ dài UserType gồm cả ký tự kết thúc null '\0'
+    // AnsiUserType: "MathType 7.0 Equation\0"
+    w.u32(userType.length + 1);
     w.cstr(userType);
 
-    w.u32(0); // Clipboard format = none
+    // AnsiClipboardFormat: "Equation Native\0" (định danh Clipboard Format chuẩn của MathType)
+    w.u32(clipFormat.length + 1);
+    w.cstr(clipFormat);
 
-    w.u32(progId.length + 1); // Độ dài ProgID gồm cả ký tự kết thúc null '\0'
+    // Reserved1 (ProgID): "Equation.DSMT4\0"
+    w.u32(progId.length + 1);
     w.cstr(progId);
 
+    // Khối Unicode kết thúc chuẩn CompObjStream
     w.u32(0x71b239f4); // Unicode marker
     w.u32(0); // UnicodeUserType length = 0
     w.u32(0); // UnicodeClipboardFormat length = 0
     w.u32(0); // Reserved2 length = 0
-    return w.toUint8Array();
+
+    return padStreamToFat4096(w.toUint8Array());
   }
 
   /**
-   * Tạo luồng "\x01Ole" chuẩn (20 bytes) cho đối tượng nhúng OLE2.
+   * Tạo luồng "\x01Ole" chuẩn OLE2 Embedded Object (20 bytes đầu chuẩn MS-OLEDS,
+   * đệm đủ 4096 bytes vào FAT Sector để không dùng MiniFAT).
    */
   function buildOleStream() {
-    const out = new Uint8Array(20);
-    const dv = new DataView(out.buffer);
-    dv.setUint32(0, 0x02000001, true); // OLE version 2.0
-    dv.setUint32(4, 0x00000000, true); // Embedded object flags
-    return out;
+    const raw = new Uint8Array([
+      0x01, 0x00, 0x00, 0x02,
+      0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00
+    ]);
+    return padStreamToFat4096(raw);
   }
 
   /**
-   * Đóng gói luồng "Equation Native" (cùng "\x01CompObj" và "\x01Ole") vào tệp nhị phân
-   * chuẩn OLE Compound File Binary Format (CFBF v3 — 512-byte sectors) bằng Uint8Array & DataView.
+   * Đóng gói đầy đủ 3 luồng bắt buộc ("\x01CompObj", "\x01Ole", "Equation Native")
+   * vào tệp nhị phân chuẩn OLE2 Compound File Binary Format (CFBF v3 — 512-byte sectors):
+   * - Cả 3 luồng đều được đệm tối thiểu 4096 bytes và lưu trực tiếp trong FAT Sector thường (không dùng MiniFAT).
+   * - Root Entry (SID 0) mang đúng CLSID {0002CE03-0000-0000-C000-000000000046} tại offset 0x50.
+   * - Cây đỏ-đen (Red-Black Tree) dưới Root Entry hợp lệ tuyệt đối theo chuẩn MS-CFB:
+   *   Root(0).child = 1 ("\x01CompObj", Black, len 8) -> Left = 2 ("\x01Ole", Red, len 4), Right = 3 ("Equation Native", Red, len 15).
    */
   function buildOleCfbWithEquationNative(nativeBytes) {
     const SECTOR_SIZE = 512;
-    const MINI_SECTOR_SIZE = 64;
     const MINI_CUTOFF = 4096;
     const FREESECT = 0xffffffff;
     const ENDOFCHAIN = 0xfffffffe;
@@ -5082,43 +5065,24 @@
 
     const compObjBytes = buildCompObjStream();
     const oleBytes = buildOleStream();
+    const eqNativeBytes =
+      nativeBytes && nativeBytes.length >= MINI_CUTOFF && nativeBytes.length % SECTOR_SIZE === 0
+        ? nativeBytes
+        : padStreamToFat4096(nativeBytes || new Uint8Array(0));
 
-    // Phân loại các stream nhỏ (< 4096 byte) vào MiniStream và stream lớn vào FAT thường
     const streams = [
       { name: "\x01CompObj", data: compObjBytes, dirIdx: 1 },
       { name: "\x01Ole", data: oleBytes, dirIdx: 2 },
-      { name: "Equation Native", data: nativeBytes, dirIdx: 3 }
+      { name: "Equation Native", data: eqNativeBytes, dirIdx: 3 }
     ];
 
-    const miniChunks = [];
-    const miniFatEntries = [];
-    const streamMeta = new Map();
-
-    streams.forEach((st) => {
-      if (st.data.length < MINI_CUTOFF) {
-        const startMini = miniFatEntries.length;
-        const count = Math.max(1, Math.ceil(st.data.length / MINI_SECTOR_SIZE));
-        for (let i = 0; i < count; i++) {
-          const chunk = new Uint8Array(MINI_SECTOR_SIZE);
-          const srcOff = i * MINI_SECTOR_SIZE;
-          chunk.set(st.data.subarray(srcOff, Math.min(srcOff + MINI_SECTOR_SIZE, st.data.length)));
-          miniChunks.push(chunk);
-          miniFatEntries.push(i === count - 1 ? ENDOFCHAIN : startMini + i + 1);
-        }
-        streamMeta.set(st.dirIdx, { start: startMini, size: st.data.length, isMini: true });
-      }
-    });
-
-    // Ghép toàn bộ MiniStream
-    const miniStreamBytes = new Uint8Array(miniChunks.length * MINI_SECTOR_SIZE);
-    miniChunks.forEach((chunk, i) => miniStreamBytes.set(chunk, i * MINI_SECTOR_SIZE));
-
-    // Cấp phát các sector 512-byte:
-    // Sector 0: FAT (sẽ hỗ trợ tối đa 128 sector = 64KB, đủ rộng cho cả công thức ma trận lớn)
+    // Cấp phát các sector 512-byte thuần FAT (không dùng MiniFAT / MiniStream):
+    // Sector 0: FAT #0
     // Sector 1: Directory (4 entries x 128 bytes = 512 bytes)
-    // Sector 2..: MiniFAT (nếu có) -> MiniStream (nếu có) -> Large streams (nếu có)
+    // Sector 2..: lần lượt các chuỗi FAT Sector của \x01CompObj, \x01Ole, Equation Native
     const fat = [];
     const dataSectors = [];
+    const fatSectorIndices = [];
 
     function allocChain(payloadBytes) {
       const count = Math.max(1, Math.ceil(payloadBytes.length / SECTOR_SIZE));
@@ -5133,46 +5097,40 @@
       return { startSect, count };
     }
 
-    // Dành chỗ Sector 0 cho FAT và Sector 1 cho Directory
-    dataSectors.push(new Uint8Array(SECTOR_SIZE)); // placeholder sector 0 (FAT)
+    // Sector 0 = FAT #0, Sector 1 = Directory
+    dataSectors.push(new Uint8Array(SECTOR_SIZE));
     fat.push(FATSECT);
-    dataSectors.push(new Uint8Array(SECTOR_SIZE)); // placeholder sector 1 (Dir)
+    fatSectorIndices.push(0);
+
+    dataSectors.push(new Uint8Array(SECTOR_SIZE));
     fat.push(ENDOFCHAIN);
 
-    let firstMiniFatSect = ENDOFCHAIN;
-    let numMiniFatSects = 0;
-    let firstMiniStreamSect = ENDOFCHAIN;
-
-    if (miniFatEntries.length > 0) {
-      const miniFatBytes = new Uint8Array(Math.ceil(miniFatEntries.length / 128) * SECTOR_SIZE);
-      const mfView = new DataView(miniFatBytes.buffer);
-      for (let i = 0; i < miniFatBytes.length / 4; i++) {
-        mfView.setUint32(i * 4, i < miniFatEntries.length ? miniFatEntries[i] : FREESECT, true);
-      }
-      const mfAlloc = allocChain(miniFatBytes);
-      firstMiniFatSect = mfAlloc.startSect;
-      numMiniFatSects = mfAlloc.count;
-
-      const msAlloc = allocChain(miniStreamBytes);
-      firstMiniStreamSect = msAlloc.startSect;
-    }
-
-    // Cấp phát các stream >= 4096 byte trực tiếp vào FAT thường
+    // Cấp phát toàn bộ 3 luồng (>= 4096 bytes) vào FAT thường
+    const streamMeta = new Map();
     streams.forEach((st) => {
-      if (st.data.length >= MINI_CUTOFF) {
-        const alloc = allocChain(st.data);
-        streamMeta.set(st.dirIdx, { start: alloc.startSect, size: st.data.length, isMini: false });
-      }
+      const alloc = allocChain(st.data);
+      streamMeta.set(st.dirIdx, { start: alloc.startSect, size: st.data.length });
     });
 
-    // Ghi FAT vào sector 0 (nếu vượt 128 sector, mở rộng thêm FAT sector)
-    const fatSector0 = dataSectors[0];
-    const fatView = new DataView(fatSector0.buffer);
-    for (let i = 0; i < 128; i++) {
-      fatView.setUint32(i * 4, i < fat.length ? fat[i] : FREESECT, true);
+    // Nếu công thức quá lớn vượt quá 128 sector, cấp thêm FAT sector tự động
+    while (fat.length > fatSectorIndices.length * 128) {
+      const extraFatIdx = dataSectors.length;
+      dataSectors.push(new Uint8Array(SECTOR_SIZE));
+      fat.push(FATSECT);
+      fatSectorIndices.push(extraFatIdx);
     }
 
-    // Ghi Directory Entries vào sector 1
+    // Ghi toàn bộ bảng FAT vào các FAT sector tương ứng
+    for (let fIdx = 0; fIdx < fatSectorIndices.length; fIdx++) {
+      const sec = dataSectors[fatSectorIndices[fIdx]];
+      const fv = new DataView(sec.buffer);
+      for (let i = 0; i < 128; i++) {
+        const entryIdx = fIdx * 128 + i;
+        fv.setUint32(i * 4, entryIdx < fat.length ? fat[entryIdx] : FREESECT, true);
+      }
+    }
+
+    // Ghi Directory Entries vào Sector 1 (4 entries x 128 bytes = 512 bytes)
     const dirSector = dataSectors[1];
     function writeDirEntry(slotIdx, name, objType, color, leftId, rightId, childId, startSect, size, clsidBytes) {
       const off = slotIdx * 128;
@@ -5182,21 +5140,22 @@
       }
       dv.setUint16(name.length * 2, 0, true);
       dv.setUint16(64, (name.length + 1) * 2, true); // Name length in bytes (UTF-16LE + NUL)
-      dv.setUint8(66, objType);
-      dv.setUint8(67, color);
-      dv.setUint32(68, leftId, true);
-      dv.setUint32(72, rightId, true);
-      dv.setUint32(76, childId, true);
+      dv.setUint8(66, objType);                      // 5 = Root Storage, 2 = Stream
+      dv.setUint8(67, color);                        // 0 = Red, 1 = Black
+      dv.setUint32(68, leftId, true);                // Left Sibling SID
+      dv.setUint32(72, rightId, true);               // Right Sibling SID
+      dv.setUint32(76, childId, true);               // Child SID
       if (clsidBytes) {
-        dirSector.set(clsidBytes, off + 80);
+        dirSector.set(clsidBytes, off + 80);         // CLSID tại offset 0x50 (byte 80)
       }
-      dv.setUint32(116, startSect, true);
-      dv.setUint32(120, size >>> 0, true);
+      dv.setUint32(116, startSect, true);            // Starting Sector Location
+      dv.setUint32(120, size >>> 0, true);           // Stream Size (32-bit low)
+      dv.setUint32(124, 0, true);                    // Stream Size (32-bit high = 0 cho CFBF v3)
     }
 
-    // Ghi CLSID chuẩn Design Science / Wiris MathType 7.0 vào Root Entry (offset 0x50 = byte 80)
-    // Cây đỏ-đen MS-CFB hợp lệ theo thứ tự độ dài tên: "\x01Ole" (4) < "\x01CompObj" (8) < "Equation Native" (15)
-    writeDirEntry(0, "Root Entry", 5, 1, NOSTREAM, NOSTREAM, 1, firstMiniStreamSect, miniStreamBytes.length, MATHTYPE7_CLSID);
+    // Entry 0: Root Entry — CLSID {0002CE03-0000-0000-C000-000000000046}, không dùng MiniStream (ENDOFCHAIN, size = 0)
+    // Cây đỏ-đen chuẩn MS-CFB theo độ dài tên: "\x01Ole" (4) < "\x01CompObj" (8) < "Equation Native" (15)
+    writeDirEntry(0, "Root Entry", 5, 1, NOSTREAM, NOSTREAM, 1, ENDOFCHAIN, 0, MATHTYPE7_CLSID);
     const m1 = streamMeta.get(1);
     const m2 = streamMeta.get(2);
     const m3 = streamMeta.get(3);
@@ -5204,27 +5163,28 @@
     writeDirEntry(2, "\x01Ole", 2, 0, NOSTREAM, NOSTREAM, NOSTREAM, m2.start, m2.size, null);
     writeDirEntry(3, "Equation Native", 2, 0, NOSTREAM, NOSTREAM, NOSTREAM, m3.start, m3.size, null);
 
-    // Header 512 bytes chuẩn CFBF v3
+    // Header 512 bytes chuẩn CFBF v3 (không dùng MiniFAT)
     const header = new Uint8Array(SECTOR_SIZE);
     const hv = new DataView(header.buffer);
     header.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1], 0); // Magic signature
-    hv.setUint16(24, 0x003e, true); // Minor version
-    hv.setUint16(26, 0x0003, true); // Major version 3
-    hv.setUint16(28, 0xfffe, true); // Little-endian byte order
-    hv.setUint16(30, 9, true);      // Sector shift (2^9 = 512)
-    hv.setUint16(32, 6, true);      // Mini-sector shift (2^6 = 64)
-    hv.setUint32(44, 1, true);      // Number of FAT sectors = 1
-    hv.setUint32(48, 1, true);      // First Directory sector = 1
-    hv.setUint32(56, MINI_CUTOFF, true); // Mini stream cutoff = 4096
-    hv.setUint32(60, firstMiniFatSect, true);
-    hv.setUint32(64, numMiniFatSects, true);
-    hv.setUint32(68, ENDOFCHAIN, true); // First DIFAT sector
-    hv.setUint32(72, 0, true);          // Num DIFAT sectors
+    hv.setUint16(24, 0x003e, true);                 // Minor version (0x003E)
+    hv.setUint16(26, 0x0003, true);                 // Major version 3
+    hv.setUint16(28, 0xfffe, true);                 // Little-endian byte order
+    hv.setUint16(30, 9, true);                      // Sector shift (2^9 = 512)
+    hv.setUint16(32, 6, true);                      // Mini-sector shift (2^6 = 64)
+    hv.setUint32(40, 0, true);                      // Number of Directory sectors (0 cho v3)
+    hv.setUint32(44, fatSectorIndices.length, true);// Number of FAT sectors
+    hv.setUint32(48, 1, true);                      // First Directory sector = 1
+    hv.setUint32(52, 0, true);                      // Transaction signature = 0
+    hv.setUint32(56, MINI_CUTOFF, true);            // Mini stream cutoff = 4096
+    hv.setUint32(60, ENDOFCHAIN, true);             // First MiniFAT sector = ENDOFCHAIN (không dùng MiniFAT)
+    hv.setUint32(64, 0, true);                      // Number of MiniFAT sectors = 0
+    hv.setUint32(68, ENDOFCHAIN, true);             // First DIFAT sector = ENDOFCHAIN
+    hv.setUint32(72, 0, true);                      // Number of DIFAT sectors = 0
 
-    // DIFAT array (109 entries): entry 0 = sector 0 (FAT), còn lại FREESECT
-    hv.setUint32(76, 0, true);
-    for (let i = 1; i < 109; i++) {
-      hv.setUint32(76 + i * 4, FREESECT, true);
+    // DIFAT array (109 entries): liệt kê các FAT sector, còn lại FREESECT
+    for (let i = 0; i < 109; i++) {
+      hv.setUint32(76 + i * 4, i < fatSectorIndices.length ? fatSectorIndices[i] : FREESECT, true);
     }
 
     // Gộp Header + tất cả các Sector thành tệp OLE2 hoàn chỉnh
