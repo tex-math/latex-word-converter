@@ -4303,8 +4303,10 @@
       if (pos >= src.length) return ".";
       if (src[pos] === "\\") {
         const cmd = readCommandName();
-        if (cmd === "{" || cmd === "}") return cmd;
-        if (cmd === "|") return "‖";
+        if (cmd === "{" || cmd === "lbrace") return "{";
+        if (cmd === "}" || cmd === "rbrace") return "}";
+        if (cmd === "lvert" || cmd === "rvert" || cmd === "vert") return "|";
+        if (cmd === "|" || cmd === "lVert" || cmd === "rVert" || cmd === "Vert") return "‖";
         if (cmd === "langle") return "⟨";
         if (cmd === "rangle") return "⟩";
         if (cmd === "lfloor") return "⌊";
@@ -4314,6 +4316,13 @@
         return ".";
       }
       return src[pos++];
+    }
+
+    function isAtRightDelimiterCmd() {
+      return (
+        src.slice(pos, pos + 6) === "\\right" &&
+        (pos + 6 >= src.length || !/[a-zA-Z]/.test(src[pos + 6]))
+      );
     }
 
     function parseEnvironment(envName) {
@@ -4454,7 +4463,25 @@
         if (cmd === "," || cmd === ";" || cmd === ":" || cmd === " " || cmd === "quad" || cmd === "qquad") {
           return { kind: "space", ch: " ", code: 0x0020 };
         }
-        if (cmd === "!" || cmd === "displaystyle" || cmd === "textstyle" || cmd === "limits" || cmd === "nolimits") {
+        if (
+          cmd === "!" ||
+          cmd === "displaystyle" ||
+          cmd === "textstyle" ||
+          cmd === "limits" ||
+          cmd === "nolimits" ||
+          cmd === "big" ||
+          cmd === "Big" ||
+          cmd === "bigg" ||
+          cmd === "Bigg" ||
+          cmd === "bigl" ||
+          cmd === "Bigl" ||
+          cmd === "biggl" ||
+          cmd === "Biggl" ||
+          cmd === "bigr" ||
+          cmd === "Bigr" ||
+          cmd === "biggr" ||
+          cmd === "Biggr"
+        ) {
           return null;
         }
 
@@ -4474,7 +4501,7 @@
         if (cmd === "left") {
           const leftDelim = readDelimiterChar();
           const body = parseSequence("\\right");
-          if (src.slice(pos, pos + 6) === "\\right") {
+          if (isAtRightDelimiterCmd()) {
             pos += 6;
             const rightDelim = readDelimiterChar();
             return { kind: "fence", left: leftDelim, right: rightDelim, body };
@@ -4585,7 +4612,7 @@
 
         if (stopToken === "}" && src[pos] === "}") break;
         if (stopToken === ")" && src[pos] === ")") break;
-        if (stopToken === "\\right" && src.slice(pos, pos + 6) === "\\right") break;
+        if (stopToken === "\\right" && isAtRightDelimiterCmd()) break;
 
         // Xử lý chỉ số trên/dưới ngay sau phần tử trước đó
         if (src[pos] === "_" || src[pos] === "^") {
@@ -4662,8 +4689,20 @@
     w.cstr("DSMT7"); // Chuỗi tên ứng dụng kết thúc bằng 0x00
     w.u8(displayMode ? 0 : 1); // 0 = display equation, 1 = inline equation
 
-    // 2. Đặt bản ghi SIZE (FULL = record 10) ngay trước nội dung chính
-    w.u8(10);
+    // 2. Các byte chuyển cỡ chữ chuẩn MTEF v5: FULL = 0x0A (100%), SUB = 0x0B (~58%), SUB2 = 0x0C (~42%)
+    const MTEF_SIZE_FULL = 0x0a;
+    const MTEF_SIZE_SUB = 0x0b;
+    const MTEF_SIZE_SUB2 = 0x0c;
+    let sizeDepth = 0;
+
+    function getSizeByteForDepth(depth) {
+      if (depth <= 0) return MTEF_SIZE_FULL;
+      if (depth === 1) return MTEF_SIZE_SUB;
+      return MTEF_SIZE_SUB2;
+    }
+
+    // Đặt bản ghi SIZE (FULL = 0x0A) ngay trước nội dung chính
+    w.u8(MTEF_SIZE_FULL);
 
     function writeChar(code, typeface) {
       w.u8(2); // CHAR record
@@ -4684,6 +4723,22 @@
         writeNodeList(nodes);
       }
       w.u8(0); // END LINE = 0x00
+    }
+
+    function writeSubLine(nodes) {
+      if (!nodes || nodes.length === 0) {
+        writeNullLine();
+        return;
+      }
+      const prevDepth = sizeDepth;
+      sizeDepth = prevDepth + 1;
+      w.u8(1); // LINE record
+      w.u8(0); // options = 0x00
+      // Chèn ngay byte SUB (0x0B) hoặc SUB2 (0x0C) vào đầu ô số mũ / chỉ số / cận
+      w.u8(getSizeByteForDepth(sizeDepth));
+      writeNodeList(nodes);
+      w.u8(0); // END LINE = 0x00
+      sizeDepth = prevDepth;
     }
 
     function writeLine(nodes) {
@@ -4853,34 +4908,40 @@
           // tmROOT (10) chuẩn MTEF v5: luôn đủ 2 ô con theo đúng thứ tự:
           // - Ô 1 (biểu thức dưới dấu căn): LINE chuẩn [0x01, 0x00, ...nội dung..., 0x00]
           // - Ô 2 (bậc căn): xfNULL [0x01, 0x01] (KHÔNG END) cho căn bậc hai (variation=0x00),
-          //   hoặc LINE chuẩn chứa bậc n cho căn bậc n (variation=0x01)
+          //   hoặc LINE chứa bậc n với cỡ SUB (0x0B) cho căn bậc n (variation=0x01)
           const hasDeg = Boolean(node.deg && node.deg.length > 0);
           writeTemplate(10, hasDeg ? 0x01 : 0x00, [
             () => writeStandardLine(node.body),
-            () => (hasDeg ? writeStandardLine(node.deg) : writeNullLine())
+            () => (hasDeg ? writeSubLine(node.deg) : writeNullLine())
           ]);
+          if (hasDeg) {
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL)
+          }
           break;
         }
 
         case "script":
           if (node.sub && node.sup) {
-            // tmSUBSUP (29) — ScrBoxClass: slot 0 = sub, slot 1 = sup
+            // tmSUBSUP (29) — ScrBoxClass: slot 0 = sub (0x0B/0x0C), slot 1 = sup (0x0B/0x0C)
             writeTemplate(29, 0, [
-              () => writeLine(node.sub),
-              () => writeLine(node.sup)
+              () => writeSubLine(node.sub),
+              () => writeSubLine(node.sup)
             ]);
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL hoặc 0x0B SUB)
           } else if (node.sub) {
-            // tmSUB (27) — ScrBoxClass: slot 0 = sub, slot 1 = L_NULL
+            // tmSUB (27) — ScrBoxClass: slot 0 = sub (0x0B/0x0C), slot 1 = L_NULL
             writeTemplate(27, 0, [
-              () => writeLine(node.sub),
+              () => writeSubLine(node.sub),
               () => writeNullLine()
             ]);
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL hoặc 0x0B SUB)
           } else if (node.sup) {
-            // tmSUP (28) — ScrBoxClass: slot 0 = L_NULL (sub trống), slot 1 = sup
+            // tmSUP (28) — ScrBoxClass: slot 0 = L_NULL (sub trống), slot 1 = sup (0x0B/0x0C)
             writeTemplate(28, 0, [
               () => writeNullLine(),
-              () => writeLine(node.sup)
+              () => writeSubLine(node.sup)
             ]);
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL hoặc 0x0B SUB)
           }
           break;
 
@@ -4955,18 +5016,26 @@
           if (node.sub) variation |= 0x10; // tvBO_LOWER
           if (node.sup) variation |= 0x20; // tvBO_UPPER
 
-          // Slot 0 = integrand (L_NULL để nối tiếp tự nhiên), Slot 1 = cận dưới, Slot 2 = cận trên, Slot 3 = ký tự toán tử CHAR
+          const hasLimits = Boolean(node.sub || node.sup);
+          // Slot 0 = integrand (L_NULL để nối tiếp tự nhiên), Slot 1 = cận dưới (0x0B), Slot 2 = cận trên (0x0B), Slot 3 = toán tử CHAR (0x0A FULL)
           writeTemplate(selector, variation, [
             () => writeNullLine(),
-            () => (node.sub ? writeLine(node.sub) : writeNullLine()),
-            () => (node.sup ? writeLine(node.sup) : writeNullLine()),
-            () => writeChar(opCode, MT_FN_SYMBOL)
+            () => (node.sub ? writeSubLine(node.sub) : writeNullLine()),
+            () => (node.sup ? writeSubLine(node.sup) : writeNullLine()),
+            () => {
+              if (hasLimits) w.u8(getSizeByteForDepth(sizeDepth));
+              writeChar(opCode, MT_FN_SYMBOL);
+            }
           ]);
+          if (hasLimits) {
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL) ngay sau TMPL
+          }
           break;
         }
 
-        case "lim":
-          // tmLIM (23) chuẩn MTEF v5: slot 0 = "lim", slot 1 = cận dưới, slot 2 = cận trên
+        case "lim": {
+          // tmLIM (23) chuẩn MTEF v5: slot 0 = "lim", slot 1 = cận dưới (0x0B), slot 2 = cận trên (0x0B)
+          const hasLimSubSup = Boolean(node.sub || node.sup);
           writeTemplate(23, 0, [
             () => {
               w.u8(1);
@@ -4974,10 +5043,14 @@
               writeTextString("lim", MT_FN_FUNCTION);
               w.u8(0);
             },
-            () => (node.sub ? writeLine(node.sub) : writeNullLine()),
-            () => (node.sup ? writeLine(node.sup) : writeNullLine())
+            () => (node.sub ? writeSubLine(node.sub) : writeNullLine()),
+            () => (node.sup ? writeSubLine(node.sup) : writeNullLine())
           ]);
+          if (hasLimSubSup) {
+            w.u8(getSizeByteForDepth(sizeDepth)); // Khôi phục cỡ chữ cha (0x0A FULL) ngay sau TMPL
+          }
           break;
+        }
 
         case "accent": {
           let selector = 31; // tmVEC
