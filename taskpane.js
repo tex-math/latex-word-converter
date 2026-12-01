@@ -4061,17 +4061,36 @@
     to: { ch: "→", code: 0x2192, tf: MT_FN_SYMBOL },
     rightarrow: { ch: "→", code: 0x2192, tf: MT_FN_SYMBOL },
     leftarrow: { ch: "←", code: 0x2190, tf: MT_FN_SYMBOL },
+    leftrightarrow: { ch: "↔", code: 0x2194, tf: MT_FN_SYMBOL },
     Rightarrow: { ch: "⇒", code: 0x21d2, tf: MT_FN_SYMBOL },
+    Leftarrow: { ch: "⇐", code: 0x21d0, tf: MT_FN_SYMBOL },
     Leftrightarrow: { ch: "⇔", code: 0x21d4, tf: MT_FN_SYMBOL },
+    implies: { ch: "⇒", code: 0x21d2, tf: MT_FN_SYMBOL },
+    impliedby: { ch: "⇐", code: 0x21d0, tf: MT_FN_SYMBOL },
+    iff: { ch: "⇔", code: 0x21d4, tf: MT_FN_SYMBOL },
+    Longrightarrow: { ch: "⇒", code: 0x21d2, tf: MT_FN_SYMBOL },
+    Longleftarrow: { ch: "⇐", code: 0x21d0, tf: MT_FN_SYMBOL },
+    Longleftrightarrow: { ch: "⇔", code: 0x21d4, tf: MT_FN_SYMBOL },
     in: { ch: "∈", code: 0x2208, tf: MT_FN_SYMBOL },
     notin: { ch: "∉", code: 0x2209, tf: MT_FN_SYMBOL },
     subset: { ch: "⊂", code: 0x2282, tf: MT_FN_SYMBOL },
+    supset: { ch: "⊃", code: 0x2283, tf: MT_FN_SYMBOL },
     subseteq: { ch: "⊆", code: 0x2286, tf: MT_FN_SYMBOL },
+    supseteq: { ch: "⊇", code: 0x2287, tf: MT_FN_SYMBOL },
     cup: { ch: "∪", code: 0x222a, tf: MT_FN_SYMBOL },
     cap: { ch: "∩", code: 0x2229, tf: MT_FN_SYMBOL },
     emptyset: { ch: "∅", code: 0x2205, tf: MT_FN_SYMBOL },
+    varnothing: { ch: "∅", code: 0x2205, tf: MT_FN_SYMBOL },
+    setminus: { ch: "∖", code: 0x2216, tf: MT_FN_SYMBOL },
     forall: { ch: "∀", code: 0x2200, tf: MT_FN_SYMBOL },
     exists: { ch: "∃", code: 0x2203, tf: MT_FN_SYMBOL },
+    nexists: { ch: "∄", code: 0x2204, tf: MT_FN_SYMBOL },
+    neg: { ch: "¬", code: 0x00ac, tf: MT_FN_SYMBOL },
+    lnot: { ch: "¬", code: 0x00ac, tf: MT_FN_SYMBOL },
+    land: { ch: "∧", code: 0x2227, tf: MT_FN_SYMBOL },
+    lor: { ch: "∨", code: 0x2228, tf: MT_FN_SYMBOL },
+    wedge: { ch: "∧", code: 0x2227, tf: MT_FN_SYMBOL },
+    vee: { ch: "∨", code: 0x2228, tf: MT_FN_SYMBOL },
     partial: { ch: "∂", code: 0x2202, tf: MT_FN_SYMBOL },
     nabla: { ch: "∇", code: 0x2207, tf: MT_FN_SYMBOL },
     angle: { ch: "∠", code: 0x2220, tf: MT_FN_SYMBOL },
@@ -5664,12 +5683,51 @@
    * Trả về { emfBase64, emfBytes, widthPt, heightPt, depthPt } với depthPt là khoảng cách
    * từ đường cơ sở (baseline của dấu '=') xuống đáy công thức để căn <w:position> chuẩn xác.
    */
+  const MATH_SYMBOL_EXPLICIT_SET = new Set([
+    "⇔", "⇒", "⇐", "→", "←", "↔",
+    "∃", "∀", "∈", "∉", "⊂", "⊃", "⊆", "⊇", "∪", "∩", "∅", "∖",
+    "≠", "≤", "≥", "≈", "≡", "±", "∓", "×", "÷", "·", "−", "∼", "¬", "∧", "∨",
+    "∞", "⊥", "∥", "∠", "△", "°", "∂", "∇",
+    "ℕ", "ℤ", "ℚ", "ℝ", "ℂ",
+    "∫", "∬", "∭", "∮", "∑", "∏", "∐", "⋃", "⋂"
+  ]);
+
+  function isGreekChar(ch) {
+    if (!ch) return false;
+    const code = ch.charCodeAt(0);
+    return (code >= 0x0370 && code <= 0x03ff) || (code >= 0x1f00 && code <= 0x1fff);
+  }
+
+  function isLogicArrowChar(ch) {
+    return ch === "⇔" || ch === "⇒" || ch === "⇐" || ch === "↔";
+  }
+
+  /**
+   * Nhận diện các ký tự toán học, logic, tập hợp, mũi tên, tập số, Hy Lạp
+   * và dải Unicode 0x2100–0x2AFF cần chuyển sang font "Cambria Math"
+   * (vì Times New Roman trên Windows GDI không có đủ glyph và sẽ hiện ô vuông □).
+   */
+  function isMathSymbolFont(ch) {
+    if (!ch) return false;
+    const s = String(ch);
+    if (MATH_SYMBOL_EXPLICIT_SET.has(s)) return true;
+    const code = s.codePointAt(0);
+    if (code === undefined) return false;
+    if (code >= 0x2100 && code <= 0x2aff) return true;
+    if (code >= 0x0370 && code <= 0x03ff) return true;
+    if (code >= 0x1f00 && code <= 0x1fff) return true;
+    if (code >= 0x1d400 && code <= 0x1d7ff) return true;
+    return false;
+  }
+
+  window.isMathSymbolFont = isMathSymbolFont;
+
   function layoutAstVectorMetrics(astNodes, fontSizePt, displayMode) {
     const UNITS_PER_PT = 20; // 1 pt = 20 twips (1440 DPI -> khớp hoàn toàn đơn vị dxa của Word)
     const baseSizePt = Number(fontSizePt || 12) * (displayMode ? 1.08 : 1.0);
     const baseSizeU = Math.round(baseSizePt * UNITS_PER_PT);
 
-    // Dùng Canvas 2D ẩn (nếu có) để đo bề rộng ký tự Times New Roman chính xác hơn; nếu không có thì dùng bảng tỷ lệ chuẩn
+    // Dùng Canvas 2D ẩn (nếu có) để đo bề rộng ký tự chính xác theo font Times New Roman / Cambria Math
     let measureCtx = null;
     try {
       const c = dom.mtPreviewCanvas || (typeof document !== "undefined" ? document.createElement("canvas") : null);
@@ -5684,19 +5742,26 @@
       if (ch === " ") return 0.28;
       if ("iljtI1.,;:'|!()[]".indexOf(ch) !== -1) return italic ? 0.34 : 0.32;
       if ("fr".indexOf(ch) !== -1) return 0.38;
-      if ("mwMW∑∏∫∬∭∮∞⇔⇒".indexOf(ch) !== -1) return 0.80;
+      if (isLogicArrowChar(ch)) return 0.92;
+      if ("mwMW∑∏∫∬∭∮∞".indexOf(ch) !== -1) return 0.80;
+      if ("∃∀∈∉⊂⊃⊆⊇∪∩∅∖ℕℤℚℝℂ".indexOf(ch) !== -1) return 0.68;
       if (/[A-Z]/.test(ch)) return bold ? 0.72 : 0.68;
       if (/[0-9]/.test(ch)) return 0.52;
-      if ("+-−=<>≤≥≠≈±×÷·∈→".indexOf(ch) !== -1) return 0.58;
+      if ("+-−=<>≤≥≠≈≡±∓×÷·→←⊥∥∠△¬∧∨∼".indexOf(ch) !== -1) return 0.60;
       return bold ? 0.54 : 0.50;
     }
 
     function measureCharAdvanceU(ch, sizeU, italic, bold) {
+      const useMathFont = isMathSymbolFont(ch);
+      const effItalic = useMathFont ? (italic && isGreekChar(ch)) : italic;
       if (measureCtx) {
         try {
           const pxSize = (sizeU / UNITS_PER_PT) * (96 / 72);
-          const stylePrefix = (italic ? "italic " : "") + (bold ? "bold " : "");
-          measureCtx.font = stylePrefix + Math.max(6, pxSize).toFixed(2) + 'px "Times New Roman", serif';
+          const stylePrefix = (effItalic ? "italic " : "") + (bold ? "bold " : "");
+          const fontStack = useMathFont
+            ? '"Cambria Math", "Segoe UI Symbol", "Times New Roman", serif'
+            : '"Times New Roman", serif';
+          measureCtx.font = stylePrefix + Math.max(6, pxSize).toFixed(2) + "px " + fontStack;
           const wPx = measureCtx.measureText(ch).width;
           if (wPx > 0) {
             return Math.max(Math.round(sizeU * 0.20), Math.round((wPx * 72 / 96) * UNITS_PER_PT));
@@ -5705,7 +5770,7 @@
           // Rơi về bảng đo chuẩn
         }
       }
-      return Math.max(Math.round(sizeU * 0.22), Math.round(sizeU * estimateCharWidthRatio(ch, italic, bold)));
+      return Math.max(Math.round(sizeU * 0.22), Math.round(sizeU * estimateCharWidthRatio(ch, effItalic, bold)));
     }
 
     function measureTextRun(text, sizeU, italic, bold) {
@@ -5794,16 +5859,25 @@
 
       switch (node.kind) {
         case "char": {
-          const isItalic = node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK;
+          const ch = node.ch || "";
+          const isLogicArrow = isLogicArrowChar(ch);
+          // Chuẩn hóa kích thước mũi tên logic (⇔, ⇒, ⇐, ↔) bằng 1.1x cỡ chữ cơ bản & căn giữa theo trục ngang dấu '='
+          const charSizeU = isLogicArrow ? Math.round(sizeU * 1.1) : sizeU;
+          const isItalic = !isLogicArrow && (node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK);
           const isBold = node.tf === MT_FN_VECTOR;
-          const isBinaryOp = /^[+=−<>≤≥≠≈±×÷·∈→⇒⇔]$/.test(node.ch || "");
-          const pad = isBinaryOp ? Math.round(sizeU * 0.16) : 0;
-          const inner = measureTextRun(node.ch || "", sizeU, isItalic, isBold);
+          const isBinaryOp = /^[+=−<>≤≥≠≈≡±∓×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
+          const pad = isLogicArrow
+            ? Math.round(sizeU * 0.20)
+            : isBinaryOp
+            ? Math.round(sizeU * 0.16)
+            : 0;
+          const inner = measureTextRun(ch, charSizeU, isItalic, isBold);
+          const arrowAxisShiftY = isLogicArrow ? Math.round((charSizeU - sizeU) * 0.30) : 0;
           return {
             width: inner.width + pad * 2,
-            ascent: inner.ascent,
-            descent: inner.descent,
-            draw: (emf, x, y) => inner.draw(emf, x + pad, y)
+            ascent: Math.max(inner.ascent, Math.round(sizeU * 0.80)),
+            descent: Math.max(inner.descent, Math.round(sizeU * 0.24)),
+            draw: (emf, x, y) => inner.draw(emf, x + pad, y - arrowAxisShiftY)
           };
         }
 
@@ -6433,7 +6507,7 @@
     emitU32Rec(24, 0x00000000); // EMR_SETTEXTCOLOR (RGB Black)
     emitU32Rec(22, 24);         // EMR_SETTEXTALIGN (TA_LEFT | TA_BASELINE = 24)
 
-    // Quản lý handle GDI (font Times New Roman & pen nét vẽ)
+    // Quản lý đa handle GDI (Times New Roman + Cambria Math cho ký hiệu toán học & pen nét vẽ)
     let nextHandle = 1;
     const allocatedHandles = [];
     const fontHandles = new Map();
@@ -6445,9 +6519,10 @@
       emitU32Rec(37, ihObject); // EMR_SELECTOBJECT
     }
 
-    function ensureFont(sizeU, italic, bold) {
+    function ensureFont(sizeU, italic, bold, fontFamily) {
+      const faceName = fontFamily || "Times New Roman";
       const heightPxFont = Math.max(8, Math.round(sizeU * PX_PER_U));
-      const key = heightPxFont + "_" + (italic ? 1 : 0) + "_" + (bold ? 1 : 0);
+      const key = faceName + "_" + heightPxFont + "_" + (italic ? 1 : 0) + "_" + (bold ? 1 : 0);
       let handle = fontHandles.get(key);
       if (!handle) {
         handle = nextHandle++;
@@ -6466,13 +6541,13 @@
         dv.setUint8(32, italic ? 1 : 0);         // lfItalic
         dv.setUint8(33, 0);                      // lfUnderline
         dv.setUint8(34, 0);                      // lfStrikeOut
-        dv.setUint8(35, 1);                      // lfCharSet = DEFAULT_CHARSET
+        dv.setUint8(35, 1);                      // lfCharSet = DEFAULT_CHARSET (1)
         dv.setUint8(36, 0);                      // lfOutPrecision
         dv.setUint8(37, 0);                      // lfClipPrecision
         dv.setUint8(38, 4);                      // lfQuality = ANTIALIASED_QUALITY
         dv.setUint8(39, 0x12);                   // lfPitchAndFamily = VARIABLE_PITCH | FF_ROMAN
-        writeUtf16Fixed(dv, 40, "Times New Roman", 32);
-        writeUtf16Fixed(dv, 104, "Times New Roman", 64);
+        writeUtf16Fixed(dv, 40, faceName, 32);
+        writeUtf16Fixed(dv, 104, faceName, 64);
         writeUtf16Fixed(
           dv,
           232,
@@ -6513,55 +6588,82 @@
       }
     }
 
+    function emitExtTextOutRun(subStr, rxU, ryU, sizeU, italic, bold, subRunWU, useMathFont) {
+      if (!subStr || subStr.length === 0) return;
+      const fontFamily = useMathFont ? "Cambria Math" : "Times New Roman";
+      const effItalic = useMathFont ? (italic && isGreekChar(subStr[0])) : italic;
+      ensureFont(sizeU, effItalic, bold, fontFamily);
+
+      const nChars = subStr.length;
+      const strBytes = nChars * 2;
+      const alignedStrBytes = Math.ceil(strBytes / 4) * 4;
+      const offString = 76;
+      const recSize = offString + alignedStrBytes; // Tổng độ dài luôn chia hết cho 4, không truyền Dx
+
+      // EMR_EXTTEXTOUTW (Type 84)
+      const rec = makeRec(84, recSize);
+      const dv = rec.dv;
+      const rx = Math.round(rxU * PX_PER_U);
+      const ry = Math.round(ryU * PX_PER_U);
+      const sizePx = Math.max(8, Math.round(sizeU * PX_PER_U));
+      const runWPx = Math.max(4, Math.round(subRunWU * PX_PER_U));
+
+      const bLeft = Math.max(0, Math.min(widthPx, rx));
+      const bTop = Math.max(0, Math.min(heightPx, ry - sizePx));
+      const bRight = Math.max(bLeft, Math.min(widthPx, rx + runWPx));
+      const bBottom = Math.max(bTop, Math.min(heightPx, ry + Math.round(sizePx * 0.35)));
+
+      // rclBounds
+      dv.setInt32(8, bLeft, true);
+      dv.setInt32(12, bTop, true);
+      dv.setInt32(16, bRight, true);
+      dv.setInt32(20, bBottom, true);
+      dv.setUint32(24, 1, true);         // iGraphicsMode = GM_COMPATIBLE (1)
+      dv.setFloat32(28, 1.0, true);      // exScale = 1.0
+      dv.setFloat32(32, 1.0, true);      // eyScale = 1.0
+      // EmrText header (bắt đầu tại byte 36, dài đúng 40 bytes -> kết thúc tại byte 76)
+      dv.setInt32(36, rx, true);         // Reference.x
+      dv.setInt32(40, ry, true);         // Reference.y (TA_BASELINE)
+      dv.setUint32(44, nChars, true);    // nChars
+      dv.setUint32(48, offString, true); // offString = 76
+      dv.setUint32(52, 0, true);         // fOptions = 0
+      dv.setInt32(56, 0, true);          // rcl.left
+      dv.setInt32(60, 0, true);          // rcl.top
+      dv.setInt32(64, 0, true);          // rcl.right
+      dv.setInt32(68, 0, true);          // rcl.bottom
+      dv.setUint32(72, 0, true);         // offDx = 0 (không truyền mảng Dx)
+
+      // Chuỗi UTF-16LE tại byte 76 (các byte dư tới alignedStrBytes mặc định đã là 0x00)
+      for (let i = 0; i < nChars; i++) {
+        dv.setUint16(offString + i * 2, subStr.charCodeAt(i), true);
+      }
+      pushRecord(rec.buf);
+    }
+
     const emfDriver = {
-      drawText(str, _dxArr, x, y, sizeU, italic, bold, runW) {
+      drawText(str, dxArr, x, y, sizeU, italic, bold, runW) {
         if (!str || str.length === 0) return;
-        ensureFont(sizeU, italic, bold);
+        // Tách chuỗi thành các đoạn liên tiếp cùng họ font (Cambria Math vs Times New Roman)
+        let segStart = 0;
+        let segIsMath = isMathSymbolFont(str[0]);
+        let segX = x;
+        let segW = 0;
 
-        const nChars = str.length;
-        const strBytes = nChars * 2;
-        const alignedStrBytes = Math.ceil(strBytes / 4) * 4;
-        const offString = 76;
-        const recSize = offString + alignedStrBytes; // Tổng độ dài luôn chia hết cho 4, không truyền Dx
-
-        // EMR_EXTTEXTOUTW (Type 84)
-        const rec = makeRec(84, recSize);
-        const dv = rec.dv;
-        const rx = Math.round(x * PX_PER_U);
-        const ry = Math.round(y * PX_PER_U);
-        const sizePx = Math.max(8, Math.round(sizeU * PX_PER_U));
-        const runWPx = Math.max(4, Math.round(runW * PX_PER_U));
-
-        const bLeft = Math.max(0, Math.min(widthPx, rx));
-        const bTop = Math.max(0, Math.min(heightPx, ry - sizePx));
-        const bRight = Math.max(bLeft, Math.min(widthPx, rx + runWPx));
-        const bBottom = Math.max(bTop, Math.min(heightPx, ry + Math.round(sizePx * 0.35)));
-
-        // rclBounds
-        dv.setInt32(8, bLeft, true);
-        dv.setInt32(12, bTop, true);
-        dv.setInt32(16, bRight, true);
-        dv.setInt32(20, bBottom, true);
-        dv.setUint32(24, 1, true);       // iGraphicsMode = GM_COMPATIBLE (1)
-        dv.setFloat32(28, 1.0, true);    // exScale = 1.0
-        dv.setFloat32(32, 1.0, true);    // eyScale = 1.0
-        // EmrText header (bắt đầu tại byte 36, dài đúng 40 bytes -> kết thúc tại byte 76)
-        dv.setInt32(36, rx, true);       // Reference.x
-        dv.setInt32(40, ry, true);       // Reference.y (TA_BASELINE)
-        dv.setUint32(44, nChars, true);  // nChars
-        dv.setUint32(48, offString, true); // offString = 76
-        dv.setUint32(52, 0, true);       // fOptions = 0
-        dv.setInt32(56, 0, true);        // rcl.left
-        dv.setInt32(60, 0, true);        // rcl.top
-        dv.setInt32(64, 0, true);        // rcl.right
-        dv.setInt32(68, 0, true);        // rcl.bottom
-        dv.setUint32(72, 0, true);       // offDx = 0 (không truyền mảng Dx)
-
-        // Chuỗi UTF-16LE tại byte 76 (các byte dư tới alignedStrBytes mặc định đã là 0x00)
-        for (let i = 0; i < nChars; i++) {
-          dv.setUint16(offString + i * 2, str.charCodeAt(i), true);
+        for (let i = 0; i < str.length; i++) {
+          const chIsMath = isMathSymbolFont(str[i]);
+          const chAdv = (dxArr && dxArr[i]) || Math.round(sizeU * 0.5);
+          if (i > segStart && chIsMath !== segIsMath) {
+            emitExtTextOutRun(str.slice(segStart, i), segX, y, sizeU, italic, bold, segW, segIsMath);
+            segStart = i;
+            segIsMath = chIsMath;
+            segX += segW;
+            segW = chAdv;
+          } else {
+            segW += chAdv;
+          }
         }
-        pushRecord(rec.buf);
+        const finalW = segStart === 0 ? runW : segW;
+        emitExtTextOutRun(str.slice(segStart), segX, y, sizeU, italic, bold, finalW, segIsMath);
       },
 
       drawLine(x1, y1, x2, y2, strokeU) {
@@ -6709,13 +6811,40 @@
     ctx.lineJoin = "round";
 
     const canvasDriver = {
-      drawText(str, _dxArr, x, y, sizeU, italic, bold) {
+      drawText(str, dxArr, x, y, sizeU, italic, bold) {
         if (!str || str.length === 0) return;
         const pxSize = Math.max(6, sizeU * PX_PER_U);
-        const prefix = (italic ? "italic " : "") + (bold ? "bold " : "");
         ctx.fillStyle = "#000000";
-        ctx.font = prefix + pxSize.toFixed(2) + 'px "Times New Roman", serif';
-        ctx.fillText(str, x * PX_PER_U, y * PX_PER_U);
+
+        const drawSub = (subStr, sxU, useMathFont) => {
+          if (!subStr) return;
+          const effItalic = useMathFont ? (italic && isGreekChar(subStr[0])) : italic;
+          const prefix = (effItalic ? "italic " : "") + (bold ? "bold " : "");
+          const fontStack = useMathFont
+            ? '"Cambria Math", "Segoe UI Symbol", "Times New Roman", serif'
+            : '"Times New Roman", serif';
+          ctx.font = prefix + pxSize.toFixed(2) + "px " + fontStack;
+          ctx.fillText(subStr, sxU * PX_PER_U, y * PX_PER_U);
+        };
+
+        let segStart = 0;
+        let segIsMath = isMathSymbolFont(str[0]);
+        let segX = x;
+        let segW = 0;
+        for (let i = 0; i < str.length; i++) {
+          const chIsMath = isMathSymbolFont(str[i]);
+          const chAdv = (dxArr && dxArr[i]) || Math.round(sizeU * 0.5);
+          if (i > segStart && chIsMath !== segIsMath) {
+            drawSub(str.slice(segStart, i), segX, segIsMath);
+            segStart = i;
+            segIsMath = chIsMath;
+            segX += segW;
+            segW = chAdv;
+          } else {
+            segW += chAdv;
+          }
+        }
+        drawSub(str.slice(segStart), segX, segIsMath);
       },
 
       drawLine(x1, y1, x2, y2, strokeU) {
