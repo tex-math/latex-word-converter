@@ -3376,11 +3376,11 @@
           return (hasLeft ? "\\left( " : "\\left. ") + s0 + (hasRight ? " \\right)" : " \\right.");
         }
         case 2:
-        case 3: { // tmBRACK (2) / tmBRACE (3) — ưu tiên nhận diện chính xác từ ký tự CHAR ngoặc đi kèm
+        case 3: { // tmBRACE (2) / tmBRACK (3) — ưu tiên nhận diện chính xác từ ký tự CHAR ngoặc đi kèm
           const charTxt = charSlots.map((c) => c.text || "").join("");
           const isBraceByChar = charTxt.includes("{") || charTxt.includes("}") || charTxt.includes("\\{") || charTxt.includes("\\}");
           const isBrackByChar = charTxt.includes("[") || charTxt.includes("]");
-          const isBrace = isBraceByChar ? true : isBrackByChar ? false : selector === 3;
+          const isBrace = isBraceByChar ? true : isBrackByChar ? false : selector === 2;
           const hasLeft = variation === 0 || (variation & 0x01) !== 0;
           const hasRight = (variation & 0x02) !== 0;
 
@@ -4736,8 +4736,8 @@
       const hasRight = Boolean(rightCode);
       const variation = (hasLeft ? 0x01 : 0) | (hasRight ? 0x02 : 0);
       const children = [contentWriter];
-      if (hasLeft) children.push(() => writeChar(leftCode, MT_FN_SYMBOL));
-      if (hasRight) children.push(() => writeChar(rightCode, MT_FN_SYMBOL));
+      if (hasLeft) children.push(() => writeChar(leftCode, leftCode <= 0x00ff ? MT_FN_TEXT : MT_FN_SYMBOL));
+      if (hasRight) children.push(() => writeChar(rightCode, rightCode <= 0x00ff ? MT_FN_TEXT : MT_FN_SYMBOL));
       writeTemplate(selector, variation, children);
     }
 
@@ -4770,14 +4770,14 @@
         case "(":
         case ")":
           return 1; // tmPAREN
-        case "[":
-        case "]":
-          return 2; // tmBRACK
         case "{":
         case "}":
         case "\\{":
         case "\\}":
-          return 3; // tmBRACE
+          return 2; // tmBRACE
+        case "[":
+        case "]":
+          return 3; // tmBRACK
         case "|":
           return 4; // tmBAR
         case "‖":
@@ -4900,10 +4900,10 @@
             break;
           }
 
-          // Chuẩn MTEF v5: tmPAREN=1, tmBRACK=2, tmBRACE=3, tmBAR=4
+          // Chuẩn MTEF v5: tmPAREN=1, tmBRACE=2, tmBRACK=3, tmBAR=4
           // Con 1: LINE chuẩn (hoặc PILE nếu bọc hệ phương trình \begin{array} / \begin{cases})
-          // Con 2 (nếu tvFENCE_L): CHAR ngoặc trái
-          // Con 3 (nếu tvFENCE_R): CHAR ngoặc phải
+          // Con 2 (nếu tvFENCE_L): CHAR ngoặc trái (typeface = 0x81 fnTEXT)
+          // Con 3 (nếu tvFENCE_R): CHAR ngoặc phải (typeface = 0x81 fnTEXT)
           const selector = getFenceSelector(left, right);
           writeFenceTemplate(selector, leftCode, rightCode, () => {
             if (stackEnv) {
@@ -5017,9 +5017,9 @@
           }
 
           if (node.env === "cases") {
-            // Hệ phương trình \begin{cases}: tmBRACE (selector=3, variation=0x01)
-            // Con 1: PILE (halign=1, valign=4), Con 2: CHAR '{' (0x007B), END (0x00)
-            writeFenceTemplate(3, 0x007b, 0, () => writePileFromRows(rows));
+            // Hệ phương trình \begin{cases}: tmBRACE (selector=2, variation=0x01)
+            // Con 1: PILE (halign=1, valign=4), Con 2: CHAR '{' (typeface=0x81, 0x007B), END (0x00)
+            writeFenceTemplate(2, 0x007b, 0, () => writePileFromRows(rows));
           } else if (node.env === "pmatrix") {
             writeFenceTemplate(1, 0x0028, 0x0029, () => {
               w.u8(1);
@@ -5028,7 +5028,7 @@
               w.u8(0);
             });
           } else if (node.env === "bmatrix") {
-            writeFenceTemplate(2, 0x005b, 0x005d, () => {
+            writeFenceTemplate(3, 0x005b, 0x005d, () => {
               w.u8(1);
               w.u8(0);
               writeMatrixRecord();
@@ -5366,13 +5366,28 @@
       }};
     }
 
+    function isUnarySignAtPreview(nodes, idx) {
+      const node = nodes[idx];
+      if (!node || node.kind !== "char") return false;
+      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+") return false;
+      let p = idx - 1;
+      while (p >= 0 && nodes[p] && nodes[p].kind === "space") p -= 1;
+      if (p < 0) return true;
+      const prev = nodes[p];
+      if (prev.kind === "char") {
+        return /^[=<>≤≥≠≈≡∼(\[{,;:+−\-±∓×÷·→←↔⇒⇐⇔∈∉⊂⊃⊆⊇∧∨]$/.test(prev.ch || "");
+      }
+      return prev.kind === "nary" || prev.kind === "lim" || prev.kind === "func";
+    }
+
     function layoutSeq(nodes, sizePx) {
       const boxes = [];
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
+        const isUnary = isUnarySignAtPreview(nodes, i);
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizePx);
+          const baseBox = layoutNode(node, sizePx, isUnary);
           const subBox = next.sub ? layoutSeq(next.sub, sizePx * 0.68) : null;
           const supBox = next.sup ? layoutSeq(next.sup, sizePx * 0.68) : null;
           const scriptW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
@@ -5392,7 +5407,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizePx));
+          boxes.push(layoutNode(node, sizePx, isUnary));
         }
       }
 
@@ -5419,13 +5434,13 @@
       };
     }
 
-    function layoutNode(node, sizePx) {
+    function layoutNode(node, sizePx, isUnarySign) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
 
       switch (node.kind) {
         case "char": {
           const isVar = node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK;
-          const isOp = /^[+=−<>≤≥≠≈±×÷·∈→⇒⇔]$/.test(node.ch);
+          const isOp = !isUnarySign && /^[+=−<>≤≥≠≈±×÷·∈→⇒⇔]$/.test(node.ch);
           const pad = isOp ? sizePx * 0.16 : 0;
           const inner = measureTextBox(node.ch, sizePx, isVar, node.tf === MT_FN_VECTOR);
           return {
@@ -5889,15 +5904,30 @@
 
     const STANDARD_STROKE_U = Math.round(0.6 * UNITS_PER_PT); // 0.6pt = 12 Twips chuẩn MathType gốc
 
+    function isUnarySignAt(nodes, idx) {
+      const node = nodes[idx];
+      if (!node || node.kind !== "char") return false;
+      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+") return false;
+      let p = idx - 1;
+      while (p >= 0 && nodes[p] && nodes[p].kind === "space") p -= 1;
+      if (p < 0) return true;
+      const prev = nodes[p];
+      if (prev.kind === "char") {
+        return /^[=<>≤≥≠≈≡∼(\[{,;:+−\-±∓×÷·→←↔⇒⇐⇔∈∉⊂⊃⊆⊇∧∨]$/.test(prev.ch || "");
+      }
+      return prev.kind === "nary" || prev.kind === "lim" || prev.kind === "func";
+    }
+
     function layoutSeq(nodes, sizeU, ctx) {
       const curCtx = ctx || { fracDepth: 0, inScript: false };
       const boxes = [];
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
+        const isUnary = isUnarySignAt(nodes, i);
 
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizeU, curCtx);
+          const baseBox = layoutNode(node, sizeU, curCtx, isUnary);
           const scriptSizeU = Math.max(100, Math.round(sizeU * 0.64));
           const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true };
           const subBox = next.sub ? layoutSeq(next.sub, scriptSizeU, scriptCtx) : null;
@@ -5921,7 +5951,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizeU, curCtx));
+          boxes.push(layoutNode(node, sizeU, curCtx, isUnary));
         }
       }
 
@@ -5948,7 +5978,7 @@
       };
     }
 
-    function layoutNode(node, sizeU, ctx) {
+    function layoutNode(node, sizeU, ctx, isUnarySign) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
       const curCtx = ctx || { fracDepth: 0, inScript: false };
 
@@ -5960,7 +5990,7 @@
           const charSizeU = isLogicArrow ? Math.round(sizeU * 1.1) : sizeU;
           const isItalic = !isLogicArrow && (node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK);
           const isBold = node.tf === MT_FN_VECTOR;
-          const isBinaryOp = /^[+=−<>≤≥≠≈≡±∓×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
+          const isBinaryOp = !isUnarySign && /^[+=−<>≤≥≠≈≡±∓×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
           const pad = isLogicArrow
             ? Math.round(sizeU * 0.20)
             : isBinaryOp
@@ -6342,9 +6372,11 @@
     }
 
     /**
-     * Vẽ các dấu ngoặc cao (tall delimiters: (, ), [, ], {, }, |, ‖) bằng đường nét vector mảnh cố định 0.6pt (12 Twips)
-     * (EMR_POLYBEZIER / ctx.bezierCurveTo và đường thẳng vuông góc) thay vì phóng to fontSize,
-     * đảm bảo nét thanh mảnh, sắc nét đồng đều với nét gạch ngang phân số của MathType gốc.
+     * Vẽ các dấu ngoặc cao (tall delimiters):
+     * - Ngoặc tròn (, ) và ngoặc nhọn {, }: vẽ khối đường cong kín chuẩn chữ in ấn (Filled Typographic Bezier Path)
+     *   bằng EMR_BEGINPATH -> EMR_MOVETOEX -> EMR_POLYBEZIERTO -> EMR_CLOSEFIGURE -> EMR_ENDPATH -> EMR_FILLPATH
+     *   (và ctx.beginPath/bezierCurveTo/closePath/fill cho PNG), tạo dáng trăng khuyết vuốt nhọn 2 đầu & mũi nhọn sắc nét.
+     * - Ngoặc vuông [, ] và giá trị tuyệt đối |, ‖: nét thẳng mảnh chuẩn 0.6pt (12 Twips).
      */
     function makeVectorDelimiterBox(rawDelim, totalH, sizeU) {
       const ch = rawDelim === "\\{" ? "{" : rawDelim === "\\}" ? "}" : rawDelim === "\\|" ? "‖" : rawDelim;
@@ -6352,23 +6384,56 @@
       const h = Math.max(sizeU, totalH);
 
       if (ch === "(" || ch === ")") {
-        const delimW = Math.min(Math.round(sizeU * 0.56), Math.max(Math.round(sizeU * 0.36), Math.round(h * 0.15)));
+        const heightPt = h / UNITS_PER_PT;
+        const bowW = Math.min(heightPt * 0.24, 6.5) * UNITS_PER_PT; // Độ rộng cong w = Math.min(heightPt * 0.24, 6.5) pt
+        const sidePad = Math.round(0.45 * UNITS_PER_PT);
+        const delimW = Math.max(Math.round(sizeU * 0.36), Math.round(bowW + sidePad * 2));
         return {
           width: delimW,
           draw: (driver, x, topY, botY) => {
-            const dh = Math.max(10, botY - topY);
+            const dh = Math.max(20, botY - topY);
+            const actualHeightPt = dh / UNITS_PER_PT;
+            const curBowW = Math.min(actualHeightPt * 0.24, 6.5) * UNITS_PER_PT;
             const isLeft = ch === "(";
-            const xTip = isLeft ? x + delimW * 0.88 : x + delimW * 0.12;
-            const xOut = isLeft ? x + delimW * 0.14 : x + delimW * 0.86;
-            driver.drawPolyBezier(
-              [
-                [xTip, topY],
-                [xOut, topY + dh * 0.24],
-                [xOut, botY - dh * 0.24],
-                [xTip, botY]
-              ],
-              strokeU
-            );
+            const mx = (u) => (isLeft ? x + u : x + delimW - u);
+
+            const uOut = (delimW - curBowW) / 2;
+            const uIn = uOut + curBowW;
+            const bellyThick = Math.min(1.0 * UNITS_PER_PT, curBowW * 0.42); // Bụng giữa ~1.0pt = 20 Twips
+            const tipThick = 0.25 * UNITS_PER_PT; // Vuốt mỏng ~0.25pt = 5 Twips ở 2 đầu mút
+            const midY = (topY + botY) / 2;
+            const halfH = dh / 2;
+
+            const uTopOut = uIn - tipThick * 0.5;
+            const uMidIn = uOut + bellyThick;
+            const innerSpan = Math.max(4, uIn - uMidIn);
+            const tipYBevel = Math.min(tipThick * 0.85, halfH * 0.12);
+
+            const startPt = [mx(uTopOut), topY];
+            const bezierPts = [
+              // Viền ngoài nửa trên: từ đầu mút trên -> đỉnh bụng giữa
+              [mx(uOut + curBowW * 0.30), topY + halfH * 0.20],
+              [mx(uOut), midY - halfH * 0.44],
+              [mx(uOut), midY],
+              // Viền ngoài nửa dưới: từ bụng giữa -> đầu mút dưới
+              [mx(uOut), midY + halfH * 0.44],
+              [mx(uOut + curBowW * 0.30), botY - halfH * 0.20],
+              [mx(uTopOut), botY],
+              // Đoạn khép mảnh đầu mút dưới (~0.25pt)
+              [mx(uTopOut), botY],
+              [mx(uIn), botY - tipYBevel],
+              [mx(uIn), botY - tipYBevel],
+              // Viền trong nửa dưới: từ đầu mút dưới -> mặt trong bụng giữa
+              [mx(uMidIn + innerSpan * 0.34), botY - halfH * 0.22],
+              [mx(uMidIn), midY + halfH * 0.42],
+              [mx(uMidIn), midY],
+              // Viền trong nửa trên: từ mặt trong bụng giữa -> đầu mút trên
+              [mx(uMidIn), midY - halfH * 0.42],
+              [mx(uMidIn + innerSpan * 0.34), topY + halfH * 0.22],
+              [mx(uIn), topY + tipYBevel]
+            ];
+
+            driver.drawFilledBezierPath(startPt, bezierPts);
           }
         };
       }
@@ -6409,56 +6474,99 @@
       }
 
       if (ch === "{" || ch === "}") {
-        const delimW = Math.min(Math.round(sizeU * 0.68), Math.max(Math.round(sizeU * 0.48), Math.round(h * 0.17)));
+        const heightPt = h / UNITS_PER_PT;
+        const braceW = Math.min(Math.max(heightPt * 0.22, 5.2), 7.8) * UNITS_PER_PT;
+        const sidePad = Math.round(0.45 * UNITS_PER_PT);
+        const delimW = Math.round(braceW + sidePad * 2);
         return {
           width: delimW,
           draw: (driver, x, topY, botY) => {
-            const dh = Math.max(20, botY - topY);
-            const midY = (topY + botY) / 2;
-            const q = Math.min(dh * 0.20, sizeU * 0.42);
+            const dh = Math.max(24, botY - topY);
+            const actualHeightPt = dh / UNITS_PER_PT;
+            const curBraceW = Math.min(Math.max(actualHeightPt * 0.22, 5.2), 7.8) * UNITS_PER_PT;
             const isLeft = ch === "{";
-            const xInner = isLeft ? x + delimW * 0.90 : x + delimW * 0.10;
-            const xStem = x + delimW * 0.50;
-            const xTip = isLeft ? x + delimW * 0.10 : x + delimW * 0.90;
+            const mx = (u) => (isLeft ? x + u : x + delimW - u);
 
-            const upperStemStart = topY + q;
-            const upperStemEnd = Math.max(upperStemStart, midY - q);
-            const lowerStemStart = Math.min(botY - q, midY + q);
-            const lowerStemEnd = botY - q;
+            const uTip = (delimW - curBraceW) / 2;
+            const uInner = uTip + curBraceW;
+            const stemThick = Math.min(0.95 * UNITS_PER_PT, curBraceW * 0.28); // Thân đứng dày ~0.95pt = 19 Twips
+            const tipThick = 0.30 * UNITS_PER_PT; // Đầu mút trên/dưới vuốt mảnh ~0.3pt = 6 Twips
+            const beakHalf = tipThick * 0.35; // Mũi nhọn giữa thanh mảnh sắc nét
 
-            // Nửa trên chữ S mượt mà (từ đầu móc trên xuống mũi nhọn giữa)
-            driver.drawPolyBezier(
-              [
-                [xInner, topY],
-                [xStem, topY],
-                [xStem, topY + q * 0.35],
-                [xStem, upperStemStart],
-                [xStem, upperStemStart + (upperStemEnd - upperStemStart) * 0.33],
-                [xStem, upperStemStart + (upperStemEnd - upperStemStart) * 0.67],
-                [xStem, upperStemEnd],
-                [xStem, midY - q * 0.35],
-                [xStem, midY],
-                [xTip, midY]
-              ],
-              strokeU
-            );
+            const uStemCenter = uTip + curBraceW * 0.50;
+            const uStemOut = uStemCenter - stemThick / 2;
+            const uStemIn = uStemCenter + stemThick / 2;
+            const uMidNotch = Math.min(uStemOut - 4, uTip + stemThick * 1.15);
 
-            // Nửa dưới chữ S đối xứng (từ mũi nhọn giữa xuống đầu móc dưới)
-            driver.drawPolyBezier(
-              [
-                [xTip, midY],
-                [xStem, midY],
-                [xStem, midY + q * 0.35],
-                [xStem, lowerStemStart],
-                [xStem, lowerStemStart + (lowerStemEnd - lowerStemStart) * 0.33],
-                [xStem, lowerStemStart + (lowerStemEnd - lowerStemStart) * 0.67],
-                [xStem, lowerStemEnd],
-                [xStem, botY - q * 0.35],
-                [xStem, botY],
-                [xInner, botY]
-              ],
-              strokeU
-            );
+            const midY = (topY + botY) / 2;
+            const halfH = dh / 2;
+            const q = Math.min(halfH * 0.44, Math.max(4.8 * UNITS_PER_PT, curBraceW * 0.85));
+            const y1 = topY + q;
+            const y2 = Math.max(y1, midY - q);
+            const y3 = Math.min(botY - q, midY + q);
+            const y4 = botY - q;
+
+            const startPt = [mx(uInner), topY];
+            const bezierPts = [
+              // 1. Móc cong ngoài phía trên -> đỉnh thân đứng trên
+              [mx(uStemOut + (uInner - uStemOut) * 0.22), topY],
+              [mx(uStemOut), topY + q * 0.30],
+              [mx(uStemOut), y1],
+              // 2. Thân đứng thẳng ngoài phía trên
+              [mx(uStemOut), y1 + (y2 - y1) / 3],
+              [mx(uStemOut), y1 + ((y2 - y1) * 2) / 3],
+              [mx(uStemOut), y2],
+              // 3. Bẻ cong sắc nét ra mũi nhọn giữa (mép trên)
+              [mx(uStemOut), midY - q * 0.34],
+              [mx(uTip + (uStemOut - uTip) * 0.32), midY - beakHalf - q * 0.08],
+              [mx(uTip), midY - beakHalf],
+              // 4. Mũi nhọn giữa hướng ra ngoài
+              [mx(uTip), midY - beakHalf * 0.33],
+              [mx(uTip), midY + beakHalf * 0.33],
+              [mx(uTip), midY + beakHalf],
+              // 5. Bẻ cong từ mũi nhọn giữa xuống thân đứng dưới
+              [mx(uTip + (uStemOut - uTip) * 0.32), midY + beakHalf + q * 0.08],
+              [mx(uStemOut), midY + q * 0.34],
+              [mx(uStemOut), y3],
+              // 6. Thân đứng thẳng ngoài phía dưới
+              [mx(uStemOut), y3 + (y4 - y3) / 3],
+              [mx(uStemOut), y3 + ((y4 - y3) * 2) / 3],
+              [mx(uStemOut), y4],
+              // 7. Móc cong ngoài phía dưới -> đầu mút dưới
+              [mx(uStemOut), botY - q * 0.30],
+              [mx(uStemOut + (uInner - uStemOut) * 0.22), botY],
+              [mx(uInner), botY],
+              // 8. Đầu mút dưới vuốt mảnh (~0.3pt)
+              [mx(uInner), botY - tipThick * 0.33],
+              [mx(uInner), botY - tipThick * 0.67],
+              [mx(uInner), botY - tipThick],
+              // 9. Móc cong trong phía dưới -> chân thân đứng dưới
+              [mx(uStemIn + (uInner - uStemIn) * 0.30), botY - tipThick],
+              [mx(uStemIn), botY - q * 0.36],
+              [mx(uStemIn), y4],
+              // 10. Thân đứng thẳng trong phía dưới
+              [mx(uStemIn), y4 - (y4 - y3) / 3],
+              [mx(uStemIn), y4 - ((y4 - y3) * 2) / 3],
+              [mx(uStemIn), y3],
+              // 11. Mép trong đi vào khía nhọn giữa (mép dưới)
+              [mx(uStemIn), midY + q * 0.44],
+              [mx(uMidNotch + (uStemIn - uMidNotch) * 0.36), midY + q * 0.08],
+              [mx(uMidNotch), midY],
+              // 12. Mép trong từ khía nhọn giữa lên thân đứng trên
+              [mx(uMidNotch + (uStemIn - uMidNotch) * 0.36), midY - q * 0.08],
+              [mx(uStemIn), midY - q * 0.44],
+              [mx(uStemIn), y2],
+              // 13. Thân đứng thẳng trong phía trên
+              [mx(uStemIn), y2 - (y2 - y1) / 3],
+              [mx(uStemIn), y2 - ((y2 - y1) * 2) / 3],
+              [mx(uStemIn), y1],
+              // 14. Móc cong trong phía trên -> đầu mút trên
+              [mx(uStemIn), topY + q * 0.36],
+              [mx(uStemIn + (uInner - uStemIn) * 0.30), topY + tipThick],
+              [mx(uInner), topY + tipThick]
+            ];
+
+            driver.drawFilledBezierPath(startPt, bezierPts);
           }
         };
       }
@@ -6573,6 +6681,11 @@
       dv.setUint16(byteOffset + len * 2, 0, true);
     }
 
+    function emitSimpleRec(type) {
+      const r = makeRec(type, 8);
+      pushRecord(r.buf);
+    }
+
     function emitU32Rec(type, val) {
       const r = makeRec(type, 12);
       r.dv.setUint32(8, val, true);
@@ -6617,19 +6730,43 @@
     // Các bản ghi thiết lập GDI bắt buộc trước khi vẽ
     emitU32Rec(17, 1);          // EMR_SETMAPMODE (MM_TEXT = 1)
     emitU32Rec(18, 1);          // EMR_SETBKMODE (TRANSPARENT = 1)
+    emitU32Rec(19, 2);          // EMR_SETPOLYFILLMODE (WINDING = 2)
     emitU32Rec(24, 0x00000000); // EMR_SETTEXTCOLOR (RGB Black)
     emitU32Rec(22, 24);         // EMR_SETTEXTALIGN (TA_LEFT | TA_BASELINE = 24)
 
-    // Quản lý đa handle GDI (Times New Roman + Cambria Math cho ký hiệu toán học & pen nét vẽ Twips)
+    // Quản lý đa handle GDI (Times New Roman + Cambria Math cho ký hiệu toán học, pen & brush tô khối)
     let nextHandle = 1;
     const allocatedHandles = [];
     const fontHandles = new Map();
     const penHandles = new Map();
+    let solidBlackBrushHandle = 0;
     let activeFontHandle = 0;
     let activePenHandle = 0;
+    let activeBrushHandle = 0;
 
     function selectObject(ihObject) {
       emitU32Rec(37, ihObject); // EMR_SELECTOBJECT
+    }
+
+    function ensureSolidBlackBrush() {
+      if (!solidBlackBrushHandle) {
+        solidBlackBrushHandle = nextHandle++;
+        allocatedHandles.push(solidBlackBrushHandle);
+
+        // EMR_CREATEBRUSHINDIRECT (Type 39, 24 bytes — BS_SOLID, RGB Black 0x00000000)
+        const rec = makeRec(39, 24);
+        const dv = rec.dv;
+        dv.setUint32(8, solidBlackBrushHandle, true); // ihBrush
+        dv.setUint32(12, 0, true);                    // lbStyle = BS_SOLID (0)
+        dv.setUint32(16, 0x00000000, true);           // lbColor = RGB(0, 0, 0)
+        dv.setUint32(20, 0, true);                    // lbHatch = 0
+        pushRecord(rec.buf);
+      }
+
+      if (activeBrushHandle !== solidBlackBrushHandle) {
+        selectObject(solidBlackBrushHandle);
+        activeBrushHandle = solidBlackBrushHandle;
+      }
     }
 
     function ensureFont(sizeU, italic, bold, fontFamily) {
@@ -6832,6 +6969,63 @@
           dv.setInt32(28 + i * 8 + 4, twipsPts[i][1], true);
         }
         pushRecord(rec.buf);
+      },
+
+      drawFilledBezierPath(startPt, bezierPts) {
+        if (!startPt || !bezierPts || bezierPts.length < 3 || bezierPts.length % 3 !== 0) return;
+
+        const sx = Math.round(startPt[0] * TWIPS_PER_U);
+        const sy = Math.round(startPt[1] * TWIPS_PER_U);
+        let minX = sx;
+        let minY = sy;
+        let maxX = sx;
+        let maxY = sy;
+
+        const count = bezierPts.length;
+        const twipsPts = new Array(count);
+        for (let i = 0; i < count; i++) {
+          const px = Math.round(bezierPts[i][0] * TWIPS_PER_U);
+          const py = Math.round(bezierPts[i][1] * TWIPS_PER_U);
+          twipsPts[i] = [px, py];
+          if (px < minX) minX = px;
+          if (py < minY) minY = py;
+          if (px > maxX) maxX = px;
+          if (py > maxY) maxY = py;
+        }
+
+        const bLeft = Math.max(0, Math.min(widthTwips, minX));
+        const bTop = Math.max(0, Math.min(heightTwips, minY));
+        const bRight = Math.max(bLeft, Math.min(widthTwips, maxX));
+        const bBottom = Math.max(bTop, Math.min(heightTwips, maxY));
+
+        // Chuỗi GDI Filled Path chuẩn: BEGINPATH(59) -> MOVETOEX(27) -> POLYBEZIERTO(5) -> CLOSEFIGURE(61) -> ENDPATH(60) -> BRUSH(39) -> FILLPATH(62)
+        emitSimpleRec(59);          // EMR_BEGINPATH
+        emitPointRec(27, sx, sy);   // EMR_MOVETOEX
+
+        const polyRec = makeRec(5, 28 + count * 8); // EMR_POLYBEZIERTO (Type 5)
+        const pdv = polyRec.dv;
+        pdv.setInt32(8, bLeft, true);
+        pdv.setInt32(12, bTop, true);
+        pdv.setInt32(16, bRight, true);
+        pdv.setInt32(20, bBottom, true);
+        pdv.setUint32(24, count, true);
+        for (let i = 0; i < count; i++) {
+          pdv.setInt32(28 + i * 8, twipsPts[i][0], true);
+          pdv.setInt32(28 + i * 8 + 4, twipsPts[i][1], true);
+        }
+        pushRecord(polyRec.buf);
+
+        emitSimpleRec(61);          // EMR_CLOSEFIGURE
+        emitSimpleRec(60);          // EMR_ENDPATH
+        ensureSolidBlackBrush();    // EMR_CREATEBRUSHINDIRECT (39, 0x00000000) + EMR_SELECTOBJECT (37)
+
+        const fillRec = makeRec(62, 24); // EMR_FILLPATH (Type 62, 24 bytes: Type + Size + rclBounds)
+        const fdv = fillRec.dv;
+        fdv.setInt32(8, bLeft, true);
+        fdv.setInt32(12, bTop, true);
+        fdv.setInt32(16, bRight, true);
+        fdv.setInt32(20, bBottom, true);
+        pushRecord(fillRec.buf);
       }
     };
 
@@ -6839,8 +7033,9 @@
     rootBox.draw(emfDriver, padX, baselineY);
 
     // Chọn lại STOCK_OBJECT trước khi EMR_DELETEOBJECT để giải phóng sạch handle GDI
-    if (activeFontHandle) selectObject(0x8000000d); // SYSTEM_FONT
-    if (activePenHandle) selectObject(0x80000007);  // BLACK_PEN
+    if (activeFontHandle) selectObject(0x8000000d);  // SYSTEM_FONT
+    if (activePenHandle) selectObject(0x80000007);   // BLACK_PEN
+    if (activeBrushHandle) selectObject(0x80000005); // NULL_BRUSH
     for (let i = 0; i < allocatedHandles.length; i++) {
       emitU32Rec(40, allocatedHandles[i]); // EMR_DELETEOBJECT
     }
@@ -7000,6 +7195,25 @@
           );
         }
         ctx.stroke();
+      },
+
+      drawFilledBezierPath(startPt, bezierPts) {
+        if (!startPt || !bezierPts || bezierPts.length < 3 || bezierPts.length % 3 !== 0) return;
+        ctx.fillStyle = "#000000";
+        ctx.beginPath();
+        ctx.moveTo(startPt[0] * PX_PER_U, startPt[1] * PX_PER_U);
+        for (let i = 0; i + 2 < bezierPts.length; i += 3) {
+          ctx.bezierCurveTo(
+            bezierPts[i][0] * PX_PER_U,
+            bezierPts[i][1] * PX_PER_U,
+            bezierPts[i + 1][0] * PX_PER_U,
+            bezierPts[i + 1][1] * PX_PER_U,
+            bezierPts[i + 2][0] * PX_PER_U,
+            bezierPts[i + 2][1] * PX_PER_U
+          );
+        }
+        ctx.closePath();
+        ctx.fill();
       }
     };
 
