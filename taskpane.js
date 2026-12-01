@@ -4012,6 +4012,7 @@
   const MT_FN_SYMBOL = 6;
   const MT_FN_VECTOR = 7;
   const MT_FN_NUMBER = 8;
+  const MT_FN_EXPAND = 22; // fnEXPAND: typeface = 22 + 128 = 150 (0x96) bắt buộc cho ngoặc tự giãn trong TMPL
 
   // Bảng ánh xạ lệnh LaTeX sang ký tự Unicode & typeface chuẩn MTEF v5
   const LATEX_TO_MT_SYMBOL = {
@@ -4791,8 +4792,10 @@
       const hasRight = Boolean(rightCode);
       const variation = (hasLeft ? 0x01 : 0) | (hasRight ? 0x02 : 0);
       const children = [contentWriter];
-      if (hasLeft) children.push(() => writeChar(leftCode, leftCode <= 0x00ff ? MT_FN_TEXT : MT_FN_SYMBOL));
-      if (hasRight) children.push(() => writeChar(rightCode, rightCode <= 0x00ff ? MT_FN_TEXT : MT_FN_SYMBOL));
+      // Bắt buộc dùng typeface = 0x96 (fnEXPAND = 22 + 128) cho ký tự ngoặc CHAR bên trong TMPL
+      // để MathType 7.4 tự động kéo giãn ngoặc theo chiều cao nội dung (phân số, hệ phương trình...)
+      if (hasLeft) children.push(() => writeChar(leftCode, MT_FN_EXPAND));
+      if (hasRight) children.push(() => writeChar(rightCode, MT_FN_EXPAND));
       writeTemplate(selector, variation, children);
     }
 
@@ -4963,8 +4966,8 @@
 
           // Chuẩn MTEF v5: tmPAREN=1, tmBRACE=2, tmBRACK=3, tmBAR=4
           // Con 1: LINE chuẩn (hoặc PILE nếu bọc hệ phương trình \begin{array} / \begin{cases})
-          // Con 2 (nếu tvFENCE_L): CHAR ngoặc trái (typeface = 0x81 fnTEXT)
-          // Con 3 (nếu tvFENCE_R): CHAR ngoặc phải (typeface = 0x81 fnTEXT)
+          // Con 2 (nếu tvFENCE_L): CHAR ngoặc trái [0x02, 0x00, 0x96, lo, hi] (typeface = 0x96 fnEXPAND)
+          // Con 3 (nếu tvFENCE_R): CHAR ngoặc phải [0x02, 0x00, 0x96, lo, hi] (typeface = 0x96 fnEXPAND)
           const selector = getFenceSelector(left, right);
           writeFenceTemplate(selector, leftCode, rightCode, () => {
             if (stackEnv) {
@@ -5091,7 +5094,7 @@
 
           if (node.env === "cases") {
             // Hệ phương trình \begin{cases}: tmBRACE (selector=2, variation=0x01)
-            // Con 1: PILE (halign=1, valign=4), Con 2: CHAR '{' (typeface=0x81, 0x007B), END (0x00)
+            // Con 1: PILE (halign=1, valign=4), Con 2: CHAR '{' [0x02, 0x00, 0x96, 0x7B, 0x00], END (0x00)
             writeFenceTemplate(2, 0x007b, 0, () => writePileFromRows(rows));
           } else if (node.env === "pmatrix") {
             writeFenceTemplate(1, 0x0028, 0x0029, () => {
