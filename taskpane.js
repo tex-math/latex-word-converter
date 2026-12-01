@@ -3375,29 +3375,38 @@
           const hasRight = variation === 0 || (variation & 0x02) !== 0;
           return (hasLeft ? "\\left( " : "\\left. ") + s0 + (hasRight ? " \\right)" : " \\right.");
         }
-        case 2: { // tmBRACE (hỗ trợ cả hệ phương trình \begin{cases})
+        case 2:
+        case 3: { // tmBRACK (2) / tmBRACE (3) — ưu tiên nhận diện chính xác từ ký tự CHAR ngoặc đi kèm
+          const charTxt = charSlots.map((c) => c.text || "").join("");
+          const isBraceByChar = charTxt.includes("{") || charTxt.includes("}") || charTxt.includes("\\{") || charTxt.includes("\\}");
+          const isBrackByChar = charTxt.includes("[") || charTxt.includes("]");
+          const isBrace = isBraceByChar ? true : isBrackByChar ? false : selector === 3;
           const hasLeft = variation === 0 || (variation & 0x01) !== 0;
           const hasRight = (variation & 0x02) !== 0;
-          if (hasLeft && !hasRight && effectiveSlots[0] && (effectiveSlots[0].kind === "pile" || effectiveSlots[0].kind === "matrix")) {
-            const body =
-              effectiveSlots[0].kind === "pile"
-                ? effectiveSlots[0].rows.join(" \\\\ ")
-                : slotToText(effectiveSlots[0])
-                    .replace(/^\\begin\{matrix\}\s*/, "")
-                    .replace(/\s*\\end\{matrix\}$/, "");
-            return "\\begin{cases} " + body + " \\end{cases}";
+
+          if (isBrace) {
+            if (hasLeft && !hasRight && effectiveSlots[0] && (effectiveSlots[0].kind === "pile" || effectiveSlots[0].kind === "matrix")) {
+              const body =
+                effectiveSlots[0].kind === "pile"
+                  ? effectiveSlots[0].rows.join(" \\\\ ")
+                  : slotToText(effectiveSlots[0])
+                      .replace(/^\\begin\{matrix\}\s*/, "")
+                      .replace(/\s*\\end\{matrix\}$/, "");
+              return "\\begin{cases} " + body + " \\end{cases}";
+            }
+            const leftB = hasLeft ? "\\left\\{" : "\\left.";
+            const rightB = hasRight ? "\\right\\}" : "\\right.";
+            return leftB + " " + s0 + " " + rightB;
           }
-          const leftB = hasLeft ? "\\left\\{" : "\\left.";
-          const rightB = hasRight ? "\\right\\}" : "\\right.";
-          return leftB + " " + s0 + " " + rightB;
-        }
-        case 3: { // tmBRACK
+
           if (effectiveSlots[0] && effectiveSlots[0].kind === "matrix") {
             return slotToText(effectiveSlots[0]).replace(/\{matrix\}/g, "{bmatrix}");
           }
-          const hasLeft = variation === 0 || (variation & 0x01) !== 0;
-          const hasRight = variation === 0 || (variation & 0x02) !== 0;
-          return (hasLeft ? "\\left[ " : "\\left. ") + s0 + (hasRight ? " \\right]" : " \\right.");
+          if (hasLeft && !hasRight && effectiveSlots[0] && effectiveSlots[0].kind === "pile") {
+            return "\\left[ \\begin{array}{l} " + effectiveSlots[0].rows.join(" \\\\ ") + " \\end{array} \\right.";
+          }
+          const hasRightBrack = variation === 0 || (variation & 0x02) !== 0;
+          return (hasLeft ? "\\left[ " : "\\left. ") + s0 + (hasRightBrack ? " \\right]" : " \\right.");
         }
         case 4: { // tmBAR (giá trị tuyệt đối |...| hoặc gạch thế cận F(x)|_a^b)
           const hasLeft = variation === 0 || (variation & 0x01) !== 0;
@@ -4308,6 +4317,16 @@
     }
 
     function parseEnvironment(envName) {
+      if (envName === "array") {
+        skipSpaces();
+        if (pos < src.length && src[pos] === "[") {
+          readOptionalBracketRaw();
+          skipSpaces();
+        }
+        if (pos < src.length && src[pos] === "{") {
+          readBracedRaw();
+        }
+      }
       const endToken = "\\end{" + envName + "}";
       const endIdx = src.indexOf(endToken, pos);
       if (endIdx === -1) {
@@ -4655,7 +4674,16 @@
 
     function writeNullLine() {
       w.u8(1);    // LINE record
-      w.u8(0x01); // L_NULL (không có danh sách con và không có END)
+      w.u8(0x01); // xfNULL / L_NULL (KHÔNG ghi byte END = 0x00)
+    }
+
+    function writeStandardLine(nodes) {
+      w.u8(1); // LINE record
+      w.u8(0); // options = 0x00
+      if (nodes && nodes.length > 0) {
+        writeNodeList(nodes);
+      }
+      w.u8(0); // END LINE = 0x00
     }
 
     function writeLine(nodes) {
@@ -4663,15 +4691,12 @@
         writeNullLine();
         return;
       }
-      w.u8(1); // LINE record
-      w.u8(0); // options
-      writeNodeList(nodes);
-      w.u8(0); // END LINE
+      writeStandardLine(nodes);
     }
 
     function writeTemplate(selector, variation, slotWriters) {
-      w.u8(3); // TMPL record
-      w.u8(0); // options
+      w.u8(3); // TMPL record (tag 0x03)
+      w.u8(0); // options = 0x00
       w.u8(selector & 0xff);
       if (variation > 0x7f) {
         w.u8((variation & 0x7f) | 0x80);
@@ -4679,11 +4704,112 @@
       } else {
         w.u8(variation & 0x7f);
       }
-      w.u8(0); // template-specific options
+      w.u8(0); // tmpl_opts = 0x00
       for (let i = 0; i < slotWriters.length; i++) {
         slotWriters[i]();
       }
-      w.u8(0); // END TMPL
+      w.u8(0); // END TMPL = 0x00
+    }
+
+    function writePileFromRows(rows) {
+      const safeRows = rows && rows.length > 0 ? rows : [[[]]];
+      w.u8(4);    // Byte 0: PILE record (tag 0x04)
+      w.u8(0x00); // Byte 1: options = 0x00
+      w.u8(0x01); // Byte 2: halign = 0x01 (căn trái — bắt buộc trong khoảng 1..5)
+      w.u8(0x04); // Byte 3: valign = 0x04 (căn giữa theo trục toán học)
+      for (let r = 0; r < safeRows.length; r++) {
+        const flattenedRow = [];
+        const rowCells = safeRows[r] || [];
+        rowCells.forEach((cell, cIdx) => {
+          if (cIdx > 0) flattenedRow.push({ kind: "space", ch: " ", code: 0x0020 });
+          if (Array.isArray(cell)) {
+            cell.forEach((n) => flattenedRow.push(n));
+          }
+        });
+        writeStandardLine(flattenedRow);
+      }
+      w.u8(0x00); // END PILE = 0x00
+    }
+
+    function writeFenceTemplate(selector, leftCode, rightCode, contentWriter) {
+      const hasLeft = Boolean(leftCode);
+      const hasRight = Boolean(rightCode);
+      const variation = (hasLeft ? 0x01 : 0) | (hasRight ? 0x02 : 0);
+      const children = [contentWriter];
+      if (hasLeft) children.push(() => writeChar(leftCode, MT_FN_SYMBOL));
+      if (hasRight) children.push(() => writeChar(rightCode, MT_FN_SYMBOL));
+      writeTemplate(selector, variation, children);
+    }
+
+    function getDelimiterCode(delim) {
+      switch (delim) {
+        case "(": return 0x0028;
+        case ")": return 0x0029;
+        case "[": return 0x005b;
+        case "]": return 0x005d;
+        case "{":
+        case "\\{": return 0x007b;
+        case "}":
+        case "\\}": return 0x007d;
+        case "|": return 0x007c;
+        case "‖":
+        case "\\|": return 0x2016;
+        case "⟨": return 0x2329;
+        case "⟩": return 0x232a;
+        case "⌊": return 0x230a;
+        case "⌋": return 0x230b;
+        case "⌈": return 0x2308;
+        case "⌉": return 0x2309;
+        default: return 0;
+      }
+    }
+
+    function getFenceSelector(left, right) {
+      const primary = left && left !== "." ? left : right;
+      switch (primary) {
+        case "(":
+        case ")":
+          return 1; // tmPAREN
+        case "[":
+        case "]":
+          return 2; // tmBRACK
+        case "{":
+        case "}":
+        case "\\{":
+        case "\\}":
+          return 3; // tmBRACE
+        case "|":
+          return 4; // tmBAR
+        case "‖":
+        case "\\|":
+          return 5; // tmDBAR
+        case "⟨":
+        case "⟩":
+          return 0; // tmANGLE
+        case "⌊":
+        case "⌋":
+          return 6; // tmFLOOR
+        case "⌈":
+        case "⌉":
+          return 7; // tmCEILING
+        default:
+          return 1; // tmPAREN
+      }
+    }
+
+    function extractSingleStackEnv(nodes) {
+      if (!Array.isArray(nodes)) return null;
+      const significant = nodes.filter((n) => n && n.kind !== "space");
+      if (significant.length !== 1) return null;
+      const single = significant[0];
+      if (single.kind === "group") return extractSingleStackEnv(single.items);
+      if (
+        single.kind === "env" &&
+        (single.env === "array" || single.env === "aligned" || single.env === "gathered" || single.env === "cases")
+      ) {
+        return single;
+      }
+      return null;
     }
 
     function writeTextString(str, tf) {
@@ -4718,24 +4844,23 @@
         case "frac":
           // tmFRACT (11) chuẩn MTEF v5: slot 0 = tử số, slot 1 = mẫu số
           writeTemplate(11, 0, [
-            () => writeLine(node.num),
-            () => writeLine(node.den)
+            () => writeStandardLine(node.num),
+            () => writeStandardLine(node.den)
           ]);
           break;
 
-        case "root":
-          // tmROOT (10) chuẩn MTEF v5: variation 0 = căn bậc hai, 1 = căn bậc n
-          if (node.deg && node.deg.length > 0) {
-            writeTemplate(10, 1, [
-              () => writeLine(node.body),
-              () => writeLine(node.deg)
-            ]);
-          } else {
-            writeTemplate(10, 0, [
-              () => writeLine(node.body)
-            ]);
-          }
+        case "root": {
+          // tmROOT (10) chuẩn MTEF v5: luôn đủ 2 ô con theo đúng thứ tự:
+          // - Ô 1 (biểu thức dưới dấu căn): LINE chuẩn [0x01, 0x00, ...nội dung..., 0x00]
+          // - Ô 2 (bậc căn): xfNULL [0x01, 0x01] (KHÔNG END) cho căn bậc hai (variation=0x00),
+          //   hoặc LINE chuẩn chứa bậc n cho căn bậc n (variation=0x01)
+          const hasDeg = Boolean(node.deg && node.deg.length > 0);
+          writeTemplate(10, hasDeg ? 0x01 : 0x00, [
+            () => writeStandardLine(node.body),
+            () => (hasDeg ? writeStandardLine(node.deg) : writeNullLine())
+          ]);
           break;
+        }
 
         case "script":
           if (node.sub && node.sup) {
@@ -4760,22 +4885,33 @@
           break;
 
         case "fence": {
-          const left = node.left || "(";
-          const right = node.right || ")";
-          let selector = 1; // tmPAREN
-          let variation = 0x03; // cả trái & phải
-          if (left === "(" || right === ")") selector = 1;
-          else if (left === "[" || right === "]") selector = 3;
-          else if (left === "{" || right === "}") {
-            selector = 2;
-            variation = (left === "{" ? 0x01 : 0) | (right === "}" ? 0x02 : 0);
-          } else if (left === "|" || right === "|") selector = 4;
-          else if (left === "‖" || right === "‖") selector = 5;
-          else if (left === "⟨" || right === "⟩") selector = 0;
-          else if (left === "⌊" || right === "⌋") selector = 6;
-          else if (left === "⌈" || right === "⌉") selector = 7;
+          const left = node.left && node.left !== "." ? node.left : "";
+          const right = node.right && node.right !== "." ? node.right : "";
+          const leftCode = getDelimiterCode(left);
+          const rightCode = getDelimiterCode(right);
+          const stackEnv = extractSingleStackEnv(node.body);
 
-          writeTemplate(selector, variation, [() => writeLine(node.body)]);
+          if (!leftCode && !rightCode) {
+            if (stackEnv) {
+              writePileFromRows(stackEnv.rows);
+            } else {
+              writeNodeList(node.body || []);
+            }
+            break;
+          }
+
+          // Chuẩn MTEF v5: tmPAREN=1, tmBRACK=2, tmBRACE=3, tmBAR=4
+          // Con 1: LINE chuẩn (hoặc PILE nếu bọc hệ phương trình \begin{array} / \begin{cases})
+          // Con 2 (nếu tvFENCE_L): CHAR ngoặc trái
+          // Con 3 (nếu tvFENCE_R): CHAR ngoặc phải
+          const selector = getFenceSelector(left, right);
+          writeFenceTemplate(selector, leftCode, rightCode, () => {
+            if (stackEnv) {
+              writePileFromRows(stackEnv.rows);
+            } else {
+              writeStandardLine(node.body);
+            }
+          });
           break;
         }
 
@@ -4851,7 +4987,7 @@
           else if (node.cmd === "hat" || node.cmd === "widehat") selector = 33; // tmHAT
           else if (node.cmd === "vec" || node.cmd === "overrightarrow") selector = 31; // tmVEC
           else selector = 33;
-          writeTemplate(selector, 0, [() => writeLine(node.body)]);
+          writeTemplate(selector, 0, [() => writeStandardLine(node.body)]);
           break;
         }
 
@@ -4874,52 +5010,46 @@
             for (let r = 0; r < rowCount; r++) {
               for (let c = 0; c < colCount; c++) {
                 const cellNodes = (rows[r] && rows[r][c]) || [];
-                writeLine(cellNodes);
+                writeStandardLine(cellNodes);
               }
             }
             w.u8(0); // END MATRIX
           }
 
           if (node.env === "cases") {
-            // tmBRACE (2) chỉ ngoặc nhọn trái (variation = 0x01) bọc PILE
-            writeTemplate(2, 0x01, [
-              () => {
-                w.u8(1); // LINE bọc PILE
-                w.u8(0);
-                w.u8(4); // PILE
-                w.u8(0); // options
-                w.u8(1); // halign: left
-                w.u8(1); // valign: center
-                for (let r = 0; r < rows.length; r++) {
-                  const flattenedRow = [];
-                  rows[r].forEach((cell, cIdx) => {
-                    if (cIdx > 0) flattenedRow.push({ kind: "space", ch: " ", code: 0x0020 });
-                    cell.forEach((n) => flattenedRow.push(n));
-                  });
-                  writeLine(flattenedRow);
-                }
-                w.u8(0); // END PILE
-                w.u8(0); // END LINE
-              }
-            ]);
+            // Hệ phương trình \begin{cases}: tmBRACE (selector=3, variation=0x01)
+            // Con 1: PILE (halign=1, valign=4), Con 2: CHAR '{' (0x007B), END (0x00)
+            writeFenceTemplate(3, 0x007b, 0, () => writePileFromRows(rows));
           } else if (node.env === "pmatrix") {
-            writeTemplate(1, 0x03, [
-              () => {
-                w.u8(1);
-                w.u8(0);
-                writeMatrixRecord();
-                w.u8(0);
-              }
-            ]);
+            writeFenceTemplate(1, 0x0028, 0x0029, () => {
+              w.u8(1);
+              w.u8(0);
+              writeMatrixRecord();
+              w.u8(0);
+            });
           } else if (node.env === "bmatrix") {
-            writeTemplate(3, 0x03, [
-              () => {
-                w.u8(1);
-                w.u8(0);
-                writeMatrixRecord();
-                w.u8(0);
-              }
-            ]);
+            writeFenceTemplate(2, 0x005b, 0x005d, () => {
+              w.u8(1);
+              w.u8(0);
+              writeMatrixRecord();
+              w.u8(0);
+            });
+          } else if (node.env === "vmatrix") {
+            writeFenceTemplate(4, 0x007c, 0x007c, () => {
+              w.u8(1);
+              w.u8(0);
+              writeMatrixRecord();
+              w.u8(0);
+            });
+          } else if (node.env === "Vmatrix") {
+            writeFenceTemplate(5, 0x2016, 0x2016, () => {
+              w.u8(1);
+              w.u8(0);
+              writeMatrixRecord();
+              w.u8(0);
+            });
+          } else if (node.env === "aligned" || node.env === "gathered" || (node.env === "array" && colCount <= 1)) {
+            writePileFromRows(rows);
           } else {
             writeMatrixRecord();
           }
