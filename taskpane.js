@@ -746,8 +746,91 @@
 
   window.normalizeMathML = normalizeMathML;
 
+  function padSingleSetBarForOmml(src) {
+    // Tìm các khối \{ ... \} và chỉ đệm khi có đúng 1 dấu '|' đơn lẻ (nghĩa "sao cho", không phải cặp |x|)
+    let out = "";
+    let i = 0;
+    while (i < src.length) {
+      if (src[i] === "\\" && src[i + 1] === "{") {
+        let depth = 1;
+        let j = i + 2;
+        while (j < src.length && depth > 0) {
+          if (src[j] === "\\" && j + 1 < src.length) {
+            if (src[j + 1] === "{") depth += 1;
+            else if (src[j + 1] === "}") depth -= 1;
+            if (depth === 0) break;
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        if (depth === 0) {
+          const inner = src.slice(i + 2, j);
+          const barIndices = [];
+          for (let k = 0; k < inner.length; k++) {
+            if (inner[k] === "\\" && k + 1 < inner.length) {
+              k += 1;
+              continue;
+            }
+            if (inner[k] === "|") {
+              barIndices.push(k);
+            }
+          }
+          if (barIndices.length === 1) {
+            const idx = barIndices[0];
+            out +=
+              "\\{" +
+              inner.slice(0, idx) +
+              "\\,\\vert\\," +
+              inner.slice(idx + 1) +
+              "\\}";
+          } else {
+            out += src.slice(i, j + 2);
+          }
+          i = j + 2;
+          continue;
+        }
+      }
+      out += src[i];
+      i += 1;
+    }
+    return out;
+  }
+
+  /**
+   * Tiền xử lý chuẩn hóa mã LaTeX dùng chung trước khi chuyển sang cả MathType và Word Equation:
+   *  - Quy đổi \middle{\vert}, \middle\vert, \middle|, \middle{|} -> \mid (loại bỏ lỗi "middlevert").
+   *  - Chuẩn hóa \lbrace -> \{, \rbrace -> \}, \vert -> |.
+   *  - Riêng nhánh Word Equation (forWordOmml: true): chuyển \mid (và dấu | đơn lẻ trong \{...\}) sang \,\vert\,.
+   */
+  function normalizeLatexForConversion(rawLatex, options) {
+    let s = stripOuterDelimiters(rawLatex || "");
+    if (!s) return "";
+
+    // 1. Chuẩn hóa mọi biến thể \middle từ MathLive / LaTeX về \mid
+    s = s.replace(/\\middle\s*\{\s*\\vert\s*\}/g, " \\mid ");
+    s = s.replace(/\\middle\s*\{\s*\|\s*\}/g, " \\mid ");
+    s = s.replace(/\\middle\s*\\vert(?![a-zA-Z])/g, " \\mid ");
+    s = s.replace(/\\middle\s*\|/g, " \\mid ");
+
+    // 2. Chuẩn hóa \lbrace -> \{, \rbrace -> \}, \vert -> |
+    s = s.replace(/\\lbrace(?![a-zA-Z])/g, "\\{");
+    s = s.replace(/\\rbrace(?![a-zA-Z])/g, "\\}");
+    s = s.replace(/\\vert(?![a-zA-Z])/g, "|");
+
+    // 3. Với Word Equation (Temml -> OMML): đảm bảo \mid hiển thị thoáng và không bao giờ in "middlevert"
+    if (options && options.forWordOmml) {
+      s = padSingleSetBarForOmml(s);
+      s = s.replace(/\\mid(?![a-zA-Z])/g, "\\,\\vert\\,");
+    }
+
+    return s.trim();
+  }
+
+  window.normalizeLatexForConversion = normalizeLatexForConversion;
+
   function renderLatexToMathML(latex, displayMode) {
-    const clean = stripOuterDelimiters(latex);
+    const clean = normalizeLatexForConversion(latex, { forWordOmml: true });
     if (!clean) {
       throw new Error("Nội dung công thức LaTeX đang trống.");
     }
@@ -1298,6 +1381,9 @@
       if (!node) return "";
       switch (node.kind) {
         case "char": {
+          if (node.isSetBar) {
+            return createOmmlRun("\u2009" + (node.ch || "|") + "\u2009", true);
+          }
           const isNormal =
             node.tf === MT_FN_NUMBER ||
             node.tf === MT_FN_TEXT ||
@@ -1307,8 +1393,16 @@
           return createOmmlRun(node.ch || "", isNormal);
         }
 
-        case "space":
-          return createOmmlRun(" ", true);
+        case "space": {
+          const sp =
+            node.spaceCmd === "qquad" ? "\u2003\u2003" :
+            node.spaceCmd === "quad" ? "\u2003" :
+            node.spaceCmd === "," ? "\u2009" :
+            node.spaceCmd === ":" ? "\u2005" :
+            node.spaceCmd === ";" ? "\u2004" :
+            "\u00A0";
+          return createOmmlRun(sp, true);
+        }
 
         case "text":
         case "func":
@@ -4225,6 +4319,12 @@
     prime: { ch: "′", code: 0x2032, tf: MT_FN_SYMBOL },
     "{": { ch: "{", code: 0x007b, tf: MT_FN_SYMBOL },
     "}": { ch: "}", code: 0x007d, tf: MT_FN_SYMBOL },
+    lbrace: { ch: "{", code: 0x007b, tf: MT_FN_SYMBOL },
+    rbrace: { ch: "}", code: 0x007d, tf: MT_FN_SYMBOL },
+    vert: { ch: "|", code: 0x007c, tf: MT_FN_SYMBOL },
+    lvert: { ch: "|", code: 0x007c, tf: MT_FN_SYMBOL },
+    rvert: { ch: "|", code: 0x007c, tf: MT_FN_SYMBOL },
+    mid: { ch: "|", code: 0x007c, tf: MT_FN_SYMBOL, isSetBar: true },
     "|": { ch: "‖", code: 0x2016, tf: MT_FN_SYMBOL },
     "%": { ch: "%", code: 0x0025, tf: MT_FN_TEXT }
   };
@@ -4310,10 +4410,21 @@
    * cho cả bộ mã hóa nhị phân MTEF v5 và bộ vẽ ảnh xem trước PNG trên Canvas.
    */
   function parseLatexToAst(rawLatex) {
-    const src = stripOuterDelimiters(rawLatex || "");
+    const src = normalizeLatexForConversion(rawLatex || "", { forWordOmml: false });
     if (!src) {
       throw new Error("Công thức LaTeX trống.");
     }
+
+    // Quy ước độ rộng các lệnh khoảng trắng LaTeX (tính theo tỷ lệ * fontSize)
+    const SPACE_CMD_EM = {
+      ",": 0.17,
+      ":": 0.22,
+      ";": 0.28,
+      " ": 0.30,
+      "~": 0.30,
+      quad: 1.0,
+      qquad: 2.0
+    };
 
     // Kiểm tra nhanh ngoặc nhọn cân bằng
     let braceDepth = 0;
@@ -4567,14 +4678,43 @@
         return { kind: "char", ch: "(", code: 0x0028, tf: MT_FN_SYMBOL };
       }
 
+      // Ký tự dấu ngã '~' (không có '\' phía trước) là khoảng trắng không ngắt dòng chuẩn LaTeX
+      if (ch === "~") {
+        pos += 1;
+        return { kind: "space", spaceCmd: "~", em: SPACE_CMD_EM["~"], ch: " ", code: 0x0020 };
+      }
+
       if (ch === "\\") {
         const cmd = readCommandName();
         if (!cmd) return null;
 
-        // Các lệnh khoảng cách và định dạng hiển thị
+        // Các lệnh khoảng trắng chuẩn LaTeX (\,, \:, \;, \ , \quad, \qquad)
         if (cmd === "," || cmd === ";" || cmd === ":" || cmd === " " || cmd === "quad" || cmd === "qquad") {
-          return { kind: "space", ch: " ", code: 0x0020 };
+          return {
+            kind: "space",
+            spaceCmd: cmd,
+            em: SPACE_CMD_EM[cmd] || 0.30,
+            ch: " ",
+            code: 0x0020
+          };
         }
+
+        // Dấu gạch đứng "sao cho" trong tập hợp (\mid hoặc \middle| / \middle\vert còn sót)
+        if (cmd === "mid") {
+          return { kind: "char", ch: "|", code: 0x007c, tf: MT_FN_SYMBOL, isSetBar: true };
+        }
+        if (cmd === "middle") {
+          const midDelim = readDelimiterChar();
+          const barCh = !midDelim || midDelim === "." ? "|" : midDelim;
+          return {
+            kind: "char",
+            ch: barCh,
+            code: barCh.charCodeAt(0),
+            tf: MT_FN_SYMBOL,
+            isSetBar: true
+          };
+        }
+
         if (
           cmd === "!" ||
           cmd === "displaystyle" ||
@@ -4689,7 +4829,9 @@
 
         if (LATEX_TO_MT_SYMBOL[cmd]) {
           const sym = LATEX_TO_MT_SYMBOL[cmd];
-          return { kind: "char", ch: sym.ch, code: sym.code, tf: sym.tf };
+          const nodeOut = { kind: "char", ch: sym.ch, code: sym.code, tf: sym.tf };
+          if (sym.isSetBar) nodeOut.isSetBar = true;
+          return nodeOut;
         }
 
         // Fallback cho lệnh chữ chưa có trong bảng
@@ -4991,11 +5133,24 @@
       if (!node) return;
       switch (node.kind) {
         case "char":
-          writeChar(node.code, node.tf || MT_FN_VARIABLE);
+          if (node.isSetBar) {
+            writeChar(0x0020, MT_FN_TEXT);
+            writeChar(node.code || 0x007c, node.tf || MT_FN_SYMBOL);
+            writeChar(0x0020, MT_FN_TEXT);
+          } else {
+            writeChar(node.code, node.tf || MT_FN_VARIABLE);
+          }
           break;
 
         case "space":
-          writeChar(0x0020, MT_FN_TEXT);
+          if (node.spaceCmd === "qquad") {
+            writeChar(0x2003, MT_FN_TEXT);
+            writeChar(0x2003, MT_FN_TEXT);
+          } else if (node.spaceCmd === "quad") {
+            writeChar(0x2003, MT_FN_TEXT);
+          } else {
+            writeChar(0x0020, MT_FN_TEXT);
+          }
           break;
 
         case "text":
@@ -5565,14 +5720,62 @@
       return p < 0;
     }
 
-    function layoutSeq(nodes, sizePx) {
+    function collectSetBarIndicesCanvas(nodes, inBraceSet) {
+      const setBarIndices = new Set();
+      if (!Array.isArray(nodes) || nodes.length === 0) return setBarIndices;
+      if (inBraceSet) {
+        const plainBars = [];
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (!n || n.kind !== "char") continue;
+          if (n.isSetBar) setBarIndices.add(i);
+          else if (n.ch === "|" || n.ch === "∣") plainBars.push(i);
+        }
+        if (plainBars.length === 1) setBarIndices.add(plainBars[0]);
+        return setBarIndices;
+      }
+      let openIdx = -1;
+      let depth = 0;
+      let plainBars = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || n.kind !== "char") continue;
+        if (n.isSetBar) {
+          setBarIndices.add(i);
+          continue;
+        }
+        if (n.ch === "{") {
+          if (depth === 0) {
+            openIdx = i;
+            plainBars = [];
+          }
+          depth += 1;
+        } else if (n.ch === "}") {
+          if (depth > 0) {
+            depth -= 1;
+            if (depth === 0 && openIdx !== -1) {
+              if (plainBars.length === 1) setBarIndices.add(plainBars[0]);
+              openIdx = -1;
+              plainBars = [];
+            }
+          }
+        } else if (depth === 1 && (n.ch === "|" || n.ch === "∣")) {
+          plainBars.push(i);
+        }
+      }
+      return setBarIndices;
+    }
+
+    function layoutSeq(nodes, sizePx, inBraceSet) {
       const boxes = [];
+      const setBarIndices = collectSetBarIndicesCanvas(nodes, Boolean(inBraceSet));
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
         const isLeading = isLeadingSignAtPreview(nodes, i);
+        const isSetBar = setBarIndices.has(i) || Boolean(node && node.isSetBar);
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizePx, isLeading);
+          const baseBox = layoutNode(node, sizePx, isLeading, isSetBar);
           const subBox = next.sub ? layoutSeq(next.sub, sizePx * 0.68) : null;
           const supBox = next.sup ? layoutSeq(next.sup, sizePx * 0.68) : null;
           const scriptW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
@@ -5592,7 +5795,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizePx, isLeading));
+          boxes.push(layoutNode(node, sizePx, isLeading, isSetBar));
         }
       }
 
@@ -5619,7 +5822,7 @@
       };
     }
 
-    function layoutNode(node, sizePx, isLeadingSign) {
+    function layoutNode(node, sizePx, isLeadingSign, isSetBar) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
 
       switch (node.kind) {
@@ -5654,16 +5857,17 @@
           const isAddOp = ch === "+" || ch === "±" || ch === "∓";
           const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
           const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
+          const isSetBarChar = Boolean(isSetBar || node.isSetBar);
           const padL = isAddOp
             ? (isLeadingSign ? 0 : sizePx * 0.24)
-            : isRelOp
+            : isRelOp || isSetBarChar
             ? sizePx * 0.28
             : isOtherBinOp
             ? sizePx * 0.22
             : 0;
           const padR = isAddOp
             ? sizePx * 0.24
-            : isRelOp
+            : isRelOp || isSetBarChar
             ? sizePx * 0.28
             : isOtherBinOp
             ? sizePx * 0.22
@@ -5677,8 +5881,10 @@
           };
         }
 
-        case "space":
-          return { width: sizePx * 0.26, ascent: sizePx * 0.5, descent: 0, draw: () => {} };
+        case "space": {
+          const em = typeof node.em === "number" ? node.em : 0.30;
+          return { width: sizePx * em, ascent: sizePx * 0.5, descent: 0, draw: () => {} };
+        }
 
         case "text":
           return measureTextBox(node.text || "", sizePx, false, node.tf === MT_FN_VECTOR);
@@ -5772,9 +5978,10 @@
         }
 
         case "fence": {
-          const bodyBox = layoutSeq(node.body || [], sizePx);
           const left = node.left && node.left !== "." ? node.left : "";
           const right = node.right && node.right !== "." ? node.right : "";
+          const isBraceSetFence = left === "{" && right === "}";
+          const bodyBox = layoutSeq(node.body || [], sizePx, isBraceSetFence);
           const totalH = bodyBox.ascent + bodyBox.descent;
           const delimSize = Math.max(sizePx, Math.min(totalH * 0.96, sizePx * 2.4));
           const lBox = left ? measureTextBox(left, delimSize, false, false) : { width: 0, ascent: 0, descent: 0, draw: () => {} };
@@ -6158,18 +6365,67 @@
       return p < 0;
     }
 
+    function collectSetBarIndicesVector(nodes, inBraceSet) {
+      const setBarIndices = new Set();
+      if (!Array.isArray(nodes) || nodes.length === 0) return setBarIndices;
+      if (inBraceSet) {
+        const plainBars = [];
+        for (let i = 0; i < nodes.length; i++) {
+          const n = nodes[i];
+          if (!n || n.kind !== "char") continue;
+          if (n.isSetBar) setBarIndices.add(i);
+          else if (n.ch === "|" || n.ch === "∣") plainBars.push(i);
+        }
+        // Chỉ đệm dấu '|' đơn lẻ (nghĩa "sao cho" trong tập hợp), không chạm cặp trị tuyệt đối |x|
+        if (plainBars.length === 1) setBarIndices.add(plainBars[0]);
+        return setBarIndices;
+      }
+      let openIdx = -1;
+      let depth = 0;
+      let plainBars = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || n.kind !== "char") continue;
+        if (n.isSetBar) {
+          setBarIndices.add(i);
+          continue;
+        }
+        if (n.ch === "{") {
+          if (depth === 0) {
+            openIdx = i;
+            plainBars = [];
+          }
+          depth += 1;
+        } else if (n.ch === "}") {
+          if (depth > 0) {
+            depth -= 1;
+            if (depth === 0 && openIdx !== -1) {
+              if (plainBars.length === 1) setBarIndices.add(plainBars[0]);
+              openIdx = -1;
+              plainBars = [];
+            }
+          }
+        } else if (depth === 1 && (n.ch === "|" || n.ch === "∣")) {
+          plainBars.push(i);
+        }
+      }
+      return setBarIndices;
+    }
+
     function layoutSeq(nodes, sizeU, ctx) {
-      const curCtx = ctx || { fracDepth: 0, inScript: false };
+      const curCtx = ctx || { fracDepth: 0, inScript: false, inBraceSet: false };
       const boxes = [];
+      const setBarIndices = collectSetBarIndicesVector(nodes, Boolean(curCtx.inBraceSet));
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
         const isLeading = isLeadingSignAt(nodes, i);
+        const isSetBar = setBarIndices.has(i) || Boolean(node && node.isSetBar);
 
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizeU, curCtx, isLeading);
+          const baseBox = layoutNode(node, sizeU, curCtx, isLeading, isSetBar);
           const scriptSizeU = Math.max(100, Math.round(sizeU * 0.64));
-          const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true };
+          const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true, inBraceSet: false };
           const subBox = next.sub ? layoutSeq(next.sub, scriptSizeU, scriptCtx) : null;
           const supBox = next.sup ? layoutSeq(next.sup, scriptSizeU, scriptCtx) : null;
           const scriptW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
@@ -6191,7 +6447,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizeU, curCtx, isLeading));
+          boxes.push(layoutNode(node, sizeU, curCtx, isLeading, isSetBar));
         }
       }
 
@@ -6218,9 +6474,9 @@
       };
     }
 
-    function layoutNode(node, sizeU, ctx, isLeadingSign) {
+    function layoutNode(node, sizeU, ctx, isLeadingSign, isSetBar) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
-      const curCtx = ctx || { fracDepth: 0, inScript: false };
+      const curCtx = ctx || { fracDepth: 0, inScript: false, inBraceSet: false };
 
       switch (node.kind) {
         case "char": {
@@ -6252,18 +6508,19 @@
           const isAddOp = ch === "+" || ch === "±" || ch === "∓";
           const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
           const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←∧∨⊥∥∼]$/.test(ch);
+          const isSetBarChar = Boolean(isSetBar || node.isSetBar);
 
-          // Đảm bảo dấu '+' có tổng chiều rộng chuẩn: padL (0.24 * fontSize, hoặc 0 ở đầu dòng) + glyphW + padR (0.24 * fontSize)
+          // Tự động thêm khoảng đệm đối xứng 0.28 * fontSize cho \mid và dấu '|' "sao cho" trong tập hợp \{...\}
           const padL = isAddOp
             ? (isLeadingSign ? 0 : Math.round(sizeU * 0.24))
-            : isRelOp || isLogicArrow
+            : isRelOp || isLogicArrow || isSetBarChar
             ? Math.round(sizeU * 0.28)
             : isOtherBinOp
             ? Math.round(sizeU * 0.22)
             : 0;
           const padR = isAddOp
             ? Math.round(sizeU * 0.24)
-            : isRelOp || isLogicArrow
+            : isRelOp || isLogicArrow || isSetBarChar
             ? Math.round(sizeU * 0.28)
             : isOtherBinOp
             ? Math.round(sizeU * 0.22)
@@ -6279,8 +6536,10 @@
           };
         }
 
-        case "space":
-          return { width: Math.round(sizeU * 0.26), ascent: Math.round(sizeU * 0.5), descent: 0, draw: () => {} };
+        case "space": {
+          const em = typeof node.em === "number" ? node.em : 0.30;
+          return { width: Math.round(sizeU * em), ascent: Math.round(sizeU * 0.5), descent: 0, draw: () => {} };
+        }
 
         case "text":
           return measureTextRun(node.text || "", sizeU, false, node.tf === MT_FN_VECTOR);
@@ -6392,9 +6651,14 @@
         }
 
         case "fence": {
-          const bodyBox = layoutSeq(node.body || [], sizeU, curCtx);
           const left = node.left && node.left !== "." ? node.left : "";
           const right = node.right && node.right !== "." ? node.right : "";
+          const fenceCtx = {
+            fracDepth: curCtx.fracDepth,
+            inScript: curCtx.inScript,
+            inBraceSet: left === "{" && right === "}"
+          };
+          const bodyBox = layoutSeq(node.body || [], sizeU, fenceCtx);
           const vPad = Math.round(sizeU * 0.06);
           const delimAsc = bodyBox.ascent + vPad;
           const delimDesc = bodyBox.descent + vPad;
