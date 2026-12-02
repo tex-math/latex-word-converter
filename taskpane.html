@@ -1027,6 +1027,161 @@
       font-size: 11.5px;
     }
 
+    /* Khung Soạn công thức trực quan (MathLive) + Menu biểu tượng ☰ */
+    .editor-visual-wrap {
+      position: relative;
+      width: 100%;
+    }
+
+    math-field#editor-math-field {
+      display: block;
+      width: 100%;
+      min-height: 86px;
+      padding: 14px 40px 14px 12px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: var(--radius);
+      background: #ffffff;
+      color: var(--text-primary);
+      font-size: 18px;
+      line-height: 1.5;
+      outline: none;
+      box-sizing: border-box;
+      max-width: 100%;
+      --caret-color: #185abd;
+      --selection-background-color: #dbeafe;
+    }
+
+    math-field#editor-math-field:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(24, 90, 189, 0.14);
+    }
+
+    math-field#editor-math-field::part(menu-toggle),
+    math-field#editor-math-field::part(virtual-keyboard-toggle) {
+      display: none !important;
+    }
+
+    .editor-menu-trigger {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      z-index: 5;
+      width: 28px;
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      background: #f8fafc;
+      color: var(--text-primary);
+      font-size: 15px;
+      line-height: 1;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .editor-menu-trigger:hover,
+    .editor-menu-trigger.open {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .editor-symbol-popup {
+      position: absolute;
+      top: 40px;
+      left: 0;
+      right: 0;
+      z-index: 40;
+      max-height: 340px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      background: #ffffff;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .editor-sym-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .editor-sym-group + .editor-sym-group {
+      padding-top: 7px;
+      border-top: 1px solid #eef1f5;
+    }
+
+    .editor-sym-group-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: var(--text-secondary);
+      padding: 0 2px;
+      user-select: none;
+    }
+
+    .editor-sym-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .editor-sym-cell {
+      min-height: 34px;
+      padding: 3px 2px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text-primary);
+      font-family: "Cambria Math", "STIX Two Math", "Times New Roman", serif;
+      font-size: 14.5px;
+      line-height: 1.1;
+      cursor: pointer;
+      overflow: hidden;
+      transition: border-color 0.1s ease, background 0.1s ease, color 0.1s ease;
+    }
+
+    .editor-sym-cell.wide {
+      grid-column: span 2;
+      padding: 3px 4px;
+    }
+
+    .editor-sym-cell:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .editor-sym-cell:active {
+      transform: translateY(0.5px);
+    }
+
+    .editor-sym-cell math {
+      font-size: 13px;
+      line-height: 1.1;
+      pointer-events: none;
+    }
+
+    .editor-sym-cell.wide math {
+      font-size: 12px;
+    }
+
+    .editor-action-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
     .hidden {
       display: none !important;
     }
@@ -1170,38 +1325,43 @@
         </div>
         </div>
 
-        <!-- MỤC CON 2: SOẠN THẢO & CHÈN TẠI CON TRỎ -->
+        <!-- MỤC CON 2: SOẠN CÔNG THỨC (MATHLIVE TRỰC QUAN + ĐỒNG BỘ 2 CHIỀU LATEX) -->
         <div id="subpanel-editor" class="sub-panel">
         <div class="section-card">
           <div class="section-row">
-            <span class="field-label">Kiểu hiển thị trong Word</span>
-          </div>
-          <div class="mode-switch" role="group" aria-label="Chế độ công thức">
-            <button type="button" class="mode-btn active" data-mode="inline">Cùng dòng ($...$)</button>
-            <button type="button" class="mode-btn" data-mode="display">Riêng dòng ($$...$$)</button>
-          </div>
-        </div>
-
-        <div class="section-card">
-          <div class="section-row">
-            <span class="field-label">Chèn nhanh ký hiệu</span>
-          </div>
-          <div class="symbol-grid" id="symbolToolbar">
-            <button type="button" class="sym-btn" title="Phân số" data-snippet="\frac{a}{b}">a/b</button>
-            <button type="button" class="sym-btn" title="Căn bậc hai" data-snippet="\sqrt{x}">√x</button>
-            <button type="button" class="sym-btn" title="Số mũ" data-snippet="x^{2}">xⁿ</button>
-            <button type="button" class="sym-btn" title="Chỉ số dưới" data-snippet="x_{n}">xₙ</button>
-            <button type="button" class="sym-btn" title="Tích phân" data-snippet="\int_{a}^{b} f(x)\,dx">∫</button>
-            <button type="button" class="sym-btn" title="Tổng sigma" data-snippet="\sum_{i=1}^{n} a_i">∑</button>
-            <button type="button" class="sym-btn" title="Giới hạn" data-snippet="\lim_{x \to 0} ">lim</button>
-            <button type="button" class="sym-btn" title="Vectơ" data-snippet="\vec{AB}">v⃗</button>
-            <button type="button" class="sym-btn" title="Hệ phương trình" data-snippet="\begin{cases} x + y = 2 \\ x - y = 0 \end{cases}">Hệ</button>
-            <button type="button" class="sym-btn" title="Ma trận 2x2" data-snippet="\begin{pmatrix} a & b \\ c & d \end{pmatrix}">[M]</button>
-            <button type="button" class="sym-btn" title="Cộng trừ" data-snippet="\pm ">±</button>
-            <button type="button" class="sym-btn" title="Vô cùng" data-snippet="\infty">∞</button>
+            <span class="field-label">Soạn công thức trực quan</span>
           </div>
 
-          <div class="section-row" style="margin-top: 2px;">
+          <div id="editorVisualBox" class="editor-visual-wrap">
+            <math-field
+              id="editor-math-field"
+              math-virtual-keyboard-policy="manual"
+              aria-label="Khung soạn công thức toán học trực quan"
+            >f(x)=\frac{3x^2-4x+1}{6x-9}</math-field>
+
+            <button
+              type="button"
+              id="btnEditorSymbolMenu"
+              class="editor-menu-trigger"
+              aria-haspopup="true"
+              aria-expanded="false"
+              aria-controls="editorSymbolPopup"
+              title="Bảng ký hiệu Toán phổ thông"
+            >☰</button>
+
+            <div
+              id="editorSymbolPopup"
+              class="editor-symbol-popup hidden"
+              role="dialog"
+              aria-label="Bảng ký hiệu Toán phổ thông"
+            ></div>
+          </div>
+
+          <div id="editorFallbackPreview" class="preview-box hidden" aria-live="polite">
+            <span class="preview-placeholder">Công thức sẽ hiển thị tại đây...</span>
+          </div>
+
+          <div class="section-row" style="margin-top: 4px;">
             <label for="latexInput" class="field-label">Mã LaTeX</label>
             <button type="button" id="btnClearInput" class="text-link-btn">Xóa nhanh</button>
           </div>
@@ -1209,31 +1369,19 @@
             id="latexInput"
             class="latex-textarea"
             spellcheck="false"
-            placeholder="Nhập LaTeX, ví dụ: x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"
-          >x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}</textarea>
-          <p class="hint-text">Mẹo: Nhấn Ctrl + Enter để chèn nhanh công thức tại vị trí con trỏ Word.</p>
+            placeholder="Nhập mã LaTeX, ví dụ: f(x)=\frac{3x^2-4x+1}{6x-9}"
+          >f(x)=\frac{3x^2-4x+1}{6x-9}</textarea>
         </div>
 
-        <div class="section-card">
-          <div class="section-row">
-            <span class="field-label">Xem trước trực tiếp (Temml)</span>
-            <button type="button" id="btnCopyMathml" class="text-link-btn">Chép MathML</button>
-          </div>
-          <div id="mathPreview" class="preview-box" aria-live="polite">
-            <span class="preview-placeholder">Công thức sẽ hiển thị tại đây...</span>
-          </div>
-        </div>
-
-        <button type="button" id="btnInsertWord" class="btn btn-primary">
-          Chèn Equation vào Word
-        </button>
-
-        <div class="btn-row">
-          <button type="button" id="btnReadFromWord" class="btn btn-secondary">
-            Đọc từ Word
+        <div class="editor-action-stack">
+          <button type="button" id="btnEditorUpdateMathType" class="btn btn-orange">
+            Cập nhật thành MathType
           </button>
-          <button type="button" id="btnWrapInsertLatex" class="btn btn-secondary">
-            Chèn dạng $...$
+          <button type="button" id="btnEditorUpdateWordEq" class="btn btn-primary">
+            Cập nhật thành Word Equation
+          </button>
+          <button type="button" id="btnEditorUpdateLatex" class="btn btn-secondary">
+            Cập nhật thành LaTeX
           </button>
         </div>
         </div>
@@ -1408,6 +1556,6 @@
 
   <link rel="stylesheet" href="./Temml-local.css">
   <script src="./temml.min.js"></script>
-  <script src="taskpane.js?v=20261202_3"></script>
+  <script src="taskpane.js?v=20261202_4"></script>
 </body>
 </html>

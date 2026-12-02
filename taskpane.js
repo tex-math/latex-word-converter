@@ -162,8 +162,13 @@
     mathLiveMenuCustomized: false,
     selectionDebounceTimer: null,
     suppressSelectionCaptureUntil: 0,
-    isSyncingVisual: false
+    isSyncingVisual: false,
+    // Trạng thái cho mục con Soạn công thức (MathLive + menu biểu tượng ☰)
+    isSyncingEditor: false,
+    editorSymbolMenuOpen: false
   };
+
+  const DEFAULT_EDITOR_LATEX = "f(x)=\\frac{3x^2-4x+1}{6x-9}";
 
   const dom = {};
 
@@ -173,12 +178,13 @@
   function initApp(isWord) {
     state.isWordHost = Boolean(isWord);
     cacheDom();
+    renderEditorSymbolPalette();
     bindEvents();
     renderTemplates();
     renderHistory();
     updateHostIndicator();
     updateScopeHint();
-    updateLivePreview();
+    initEditorMathFieldState();
     initVisualEditorWithFallback();
     registerWordSelectionListener();
   }
@@ -231,11 +237,19 @@
     dom.scanCountLabel = document.getElementById("scanCountLabel");
     dom.scanResultsList = document.getElementById("scanResultsList");
 
-    // Mục con: Soạn công thức
+    // Mục con: Soạn công thức (MathLive trực quan + menu biểu tượng ☰ + Mã LaTeX)
     dom.modeBtns = Array.from(document.querySelectorAll("[data-mode]"));
     dom.symbolToolbar = document.getElementById("symbolToolbar");
+    dom.editorVisualBox = document.getElementById("editorVisualBox");
+    dom.editorMathField = document.getElementById("editor-math-field");
+    dom.btnEditorSymbolMenu = document.getElementById("btnEditorSymbolMenu");
+    dom.editorSymbolPopup = document.getElementById("editorSymbolPopup");
+    dom.editorFallbackPreview = document.getElementById("editorFallbackPreview");
     dom.latexInput = document.getElementById("latexInput");
     dom.btnClearInput = document.getElementById("btnClearInput");
+    dom.btnEditorUpdateMathType = document.getElementById("btnEditorUpdateMathType");
+    dom.btnEditorUpdateWordEq = document.getElementById("btnEditorUpdateWordEq");
+    dom.btnEditorUpdateLatex = document.getElementById("btnEditorUpdateLatex");
     dom.btnCopyMathml = document.getElementById("btnCopyMathml");
     dom.mathPreview = document.getElementById("mathPreview");
     dom.btnInsertWord = document.getElementById("btnInsertWord");
@@ -309,30 +323,123 @@
       });
     });
 
-    dom.symbolToolbar.addEventListener("click", (event) => {
-      const target = event.target.closest(".sym-btn");
-      if (!target) return;
-      insertSnippetAtCursor(target.dataset.snippet || "");
+    if (dom.symbolToolbar) {
+      dom.symbolToolbar.addEventListener("click", (event) => {
+        const target = event.target.closest(".sym-btn");
+        if (!target) return;
+        insertSnippetAtCursor(target.dataset.snippet || "");
+      });
+    }
+
+    if (dom.editorMathField) {
+      dom.editorMathField.addEventListener("input", () => {
+        if (state.isSyncingEditor) return;
+        const val = getEditorMathFieldValue();
+        state.isSyncingEditor = true;
+        try {
+          if (dom.latexInput && dom.latexInput.value !== val) {
+            dom.latexInput.value = val;
+          }
+          renderEditorFallbackPreview(val);
+        } finally {
+          state.isSyncingEditor = false;
+        }
+      });
+    }
+
+    if (dom.latexInput) {
+      dom.latexInput.addEventListener("input", () => {
+        if (state.isSyncingEditor) return;
+        const val = dom.latexInput.value;
+        state.isSyncingEditor = true;
+        try {
+          setEditorMathFieldValue(val);
+          renderEditorFallbackPreview(val);
+          updateLivePreview();
+        } finally {
+          state.isSyncingEditor = false;
+        }
+      });
+    }
+
+    if (dom.btnClearInput) {
+      dom.btnClearInput.addEventListener("click", () => {
+        closeEditorSymbolMenu();
+        setEditorLatex("", { updateField: true, updateTextarea: true });
+        if (state.mathLiveReady && !state.mathLiveFallbackMode && dom.editorMathField) {
+          dom.editorMathField.focus();
+        } else if (dom.latexInput) {
+          dom.latexInput.focus();
+        }
+      });
+    }
+
+    if (dom.btnEditorSymbolMenu) {
+      dom.btnEditorSymbolMenu.addEventListener("mousedown", (event) => {
+        // Giữ nguyên vị trí con trỏ trong <math-field> khi bấm nút ☰
+        event.preventDefault();
+      });
+      dom.btnEditorSymbolMenu.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleEditorSymbolMenu();
+      });
+    }
+
+    if (dom.editorSymbolPopup) {
+      dom.editorSymbolPopup.addEventListener("mousedown", (event) => {
+        // Giữ nguyên vị trí con trỏ đang chọn trong khung MathLive trước khi chèn ký hiệu
+        event.preventDefault();
+      });
+    }
+
+    document.addEventListener("mousedown", (event) => {
+      if (!state.editorSymbolMenuOpen) return;
+      if (dom.editorVisualBox && dom.editorVisualBox.contains(event.target)) return;
+      closeEditorSymbolMenu();
     });
 
-    dom.latexInput.addEventListener("input", updateLivePreview);
-    dom.latexInput.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-        event.preventDefault();
-        handleInsertEquation();
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.editorSymbolMenuOpen) {
+        closeEditorSymbolMenu();
       }
     });
 
-    dom.btnClearInput.addEventListener("click", () => {
-      dom.latexInput.value = "";
-      dom.latexInput.focus();
-      updateLivePreview();
-    });
+    if (dom.btnEditorUpdateMathType) {
+      dom.btnEditorUpdateMathType.addEventListener("click", () => {
+        closeEditorSymbolMenu();
+        updateWordSelectionAsMathType({
+          latex: getEditorLatex(),
+          displayMode: false,
+          source: "editor"
+        });
+      });
+    }
 
-    dom.btnCopyMathml.addEventListener("click", handleCopyMathML);
-    dom.btnInsertWord.addEventListener("click", () => handleInsertEquation());
-    dom.btnReadFromWord.addEventListener("click", handleReadEquationFromWord);
-    dom.btnWrapInsertLatex.addEventListener("click", handleInsertRawLatexText);
+    if (dom.btnEditorUpdateWordEq) {
+      dom.btnEditorUpdateWordEq.addEventListener("click", () => {
+        closeEditorSymbolMenu();
+        updateWordSelectionAsWordEquation({
+          latex: getEditorLatex(),
+          displayMode: false,
+          source: "editor"
+        });
+      });
+    }
+
+    if (dom.btnEditorUpdateLatex) {
+      dom.btnEditorUpdateLatex.addEventListener("click", () => {
+        closeEditorSymbolMenu();
+        updateWordSelectionAsLatex({
+          latex: getEditorLatex(),
+          source: "editor"
+        });
+      });
+    }
+
+    if (dom.btnCopyMathml) dom.btnCopyMathml.addEventListener("click", handleCopyMathML);
+    if (dom.btnInsertWord) dom.btnInsertWord.addEventListener("click", () => handleInsertEquation());
+    if (dom.btnReadFromWord) dom.btnReadFromWord.addEventListener("click", handleReadEquationFromWord);
+    if (dom.btnWrapInsertLatex) dom.btnWrapInsertLatex.addEventListener("click", handleInsertRawLatexText);
 
     dom.btnScanPreview.addEventListener("click", handleScanPreview);
     dom.btnBatchConvert.addEventListener("click", handleBatchConvert);
@@ -526,6 +633,9 @@
       dom.btnInsertWord,
       dom.btnReadFromWord,
       dom.btnWrapInsertLatex,
+      dom.btnEditorUpdateMathType,
+      dom.btnEditorUpdateWordEq,
+      dom.btnEditorUpdateLatex,
       dom.btnScanPreview,
       dom.btnBatchConvert,
       dom.btnBatchReverse,
@@ -668,6 +778,7 @@
   }
 
   function updateLivePreview() {
+    if (!dom.mathPreview || !dom.latexInput) return;
     const raw = dom.latexInput.value.trim();
     if (!raw) {
       state.lastMathML = "";
@@ -2444,11 +2555,11 @@
    * 7. HIỂN THỊ BÁO CÁO LỖI, KẾT QUẢ QUÉT, MẪU & LỊCH SỬ
    * ------------------------------------------------------------------------ */
   function openFormulaInEditor(latex, displayMode) {
-    dom.latexInput.value = latex;
     state.displayMode = Boolean(displayMode);
     dom.modeBtns.forEach((b) =>
       b.classList.toggle("active", (b.dataset.mode === "display") === state.displayMode)
     );
+    setEditorLatex(latex, { updateField: true, updateTextarea: true });
     updateLivePreview();
     switchTab("editor");
   }
@@ -8363,6 +8474,350 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+   * 10B. BỘ SOẠN CÔNG THỨC TRỰC QUAN (TAB "SOẠN CÔNG THỨC") + MENU BIỂU TƯỢNG ☰
+   *      - Đồng bộ 2 chiều tức thì giữa <math-field id="editor-math-field"> và #latexInput
+   *      - Bảng 6 nhóm Toán phổ thông chỉ hiển thị biểu tượng toán học sắc nét (không chú thích chữ)
+   * ------------------------------------------------------------------------ */
+  const EDITOR_SYMBOL_GROUPS = [
+    {
+      id: "greek",
+      title: "Hy Lạp",
+      items: [
+        { ml: "\\alpha", fallback: "\\alpha", preview: "\\alpha", glyph: "α" },
+        { ml: "\\beta", fallback: "\\beta", preview: "\\beta", glyph: "β" },
+        { ml: "\\gamma", fallback: "\\gamma", preview: "\\gamma", glyph: "γ" },
+        { ml: "\\delta", fallback: "\\delta", preview: "\\delta", glyph: "δ" },
+        { ml: "\\Delta", fallback: "\\Delta", preview: "\\Delta", glyph: "Δ" },
+        { ml: "\\pi", fallback: "\\pi", preview: "\\pi", glyph: "π" },
+        { ml: "\\varphi", fallback: "\\varphi", preview: "\\varphi", glyph: "φ" },
+        { ml: "\\omega", fallback: "\\omega", preview: "\\omega", glyph: "ω" },
+        { ml: "\\theta", fallback: "\\theta", preview: "\\theta", glyph: "θ" },
+        { ml: "\\lambda", fallback: "\\lambda", preview: "\\lambda", glyph: "λ" },
+        { ml: "\\sigma", fallback: "\\sigma", preview: "\\sigma", glyph: "σ" },
+        { ml: "\\Omega", fallback: "\\Omega", preview: "\\Omega", glyph: "Ω" }
+      ]
+    },
+    {
+      id: "algebra",
+      title: "Đại số & Quan hệ",
+      items: [
+        { ml: "\\pm", fallback: "\\pm", preview: "\\pm", glyph: "±" },
+        { ml: "\\mp", fallback: "\\mp", preview: "\\mp", glyph: "∓" },
+        { ml: "\\neq", fallback: "\\neq", preview: "\\neq", glyph: "≠" },
+        { ml: "\\leq", fallback: "\\leq", preview: "\\leq", glyph: "≤" },
+        { ml: "\\geq", fallback: "\\geq", preview: "\\geq", glyph: "≥" },
+        { ml: "\\approx", fallback: "\\approx", preview: "\\approx", glyph: "≈" },
+        { ml: "\\equiv", fallback: "\\equiv", preview: "\\equiv", glyph: "≡" },
+        { ml: "\\infty", fallback: "\\infty", preview: "\\infty", glyph: "∞" },
+        { ml: "\\frac{#@}{#?}", fallback: "\\frac{}{}", preview: "\\frac{\\square}{\\square}", glyph: "□/□" },
+        { ml: "\\sqrt{#@}", fallback: "\\sqrt{}", preview: "\\sqrt{\\square}", glyph: "√□" },
+        { ml: "\\sqrt[#?]{#@}", fallback: "\\sqrt[]{}", preview: "\\sqrt[\\square]{\\square}", glyph: "ⁿ√□" },
+        { ml: "#@^{#?}", fallback: "^{}", preview: "\\square^{\\square}", glyph: "□ⁿ" },
+        { ml: "#@_{#?}", fallback: "_{}", preview: "\\square_{\\square}", glyph: "□ₙ" },
+        { ml: "\\left|#@\\right|", fallback: "\\left|\\right|", preview: "|\\square|", glyph: "|□|" },
+        { ml: "\\left(#@\\right)", fallback: "\\left(\\right)", preview: "\\left(\\square\\right)", glyph: "(□)" },
+        {
+          ml: "\\begin{cases}#?\\\\#?\\end{cases}",
+          fallback: "\\begin{cases} \\\\ \\end{cases}",
+          preview: "\\begin{cases}\\square\\\\\\square\\end{cases}",
+          glyph: "{□",
+          wide: true
+        },
+        {
+          ml: "\\left[\\begin{array}{l}#?\\\\#?\\end{array}\\right.",
+          fallback: "\\left[\\begin{array}{l} \\\\ \\end{array}\\right.",
+          preview: "\\left[\\begin{array}{l}\\square\\\\\\square\\end{array}\\right.",
+          glyph: "[□",
+          wide: true
+        }
+      ]
+    },
+    {
+      id: "sets-logic",
+      title: "Tập hợp & Logic",
+      items: [
+        { ml: "\\forall", fallback: "\\forall", preview: "\\forall", glyph: "∀" },
+        { ml: "\\exists", fallback: "\\exists", preview: "\\exists", glyph: "∃" },
+        { ml: "\\in", fallback: "\\in", preview: "\\in", glyph: "∈" },
+        { ml: "\\notin", fallback: "\\notin", preview: "\\notin", glyph: "∉" },
+        { ml: "\\subset", fallback: "\\subset", preview: "\\subset", glyph: "⊂" },
+        { ml: "\\not\\subset", fallback: "\\not\\subset", preview: "\\not\\subset", glyph: "⊄" },
+        { ml: "\\cup", fallback: "\\cup", preview: "\\cup", glyph: "∪" },
+        { ml: "\\cap", fallback: "\\cap", preview: "\\cap", glyph: "∩" },
+        { ml: "\\setminus", fallback: "\\setminus", preview: "\\setminus", glyph: "∖" },
+        { ml: "\\emptyset", fallback: "\\emptyset", preview: "\\emptyset", glyph: "∅" },
+        { ml: "\\Rightarrow", fallback: "\\Rightarrow", preview: "\\Rightarrow", glyph: "⇒" },
+        { ml: "\\Leftrightarrow", fallback: "\\Leftrightarrow", preview: "\\Leftrightarrow", glyph: "⇔" },
+        { ml: "\\mathbb{N}", fallback: "\\mathbb{N}", preview: "\\mathbb{N}", glyph: "ℕ" },
+        { ml: "\\mathbb{Z}", fallback: "\\mathbb{Z}", preview: "\\mathbb{Z}", glyph: "ℤ" },
+        { ml: "\\mathbb{Q}", fallback: "\\mathbb{Q}", preview: "\\mathbb{Q}", glyph: "ℚ" },
+        { ml: "\\mathbb{R}", fallback: "\\mathbb{R}", preview: "\\mathbb{R}", glyph: "ℝ" },
+        { ml: "\\mathbb{C}", fallback: "\\mathbb{C}", preview: "\\mathbb{C}", glyph: "ℂ" }
+      ]
+    },
+    {
+      id: "geometry",
+      title: "Hình học",
+      items: [
+        { ml: "\\vec{#@}", fallback: "\\vec{a}", preview: "\\vec{a}", glyph: "a⃗" },
+        { ml: "\\overrightarrow{#@}", fallback: "\\overrightarrow{AB}", preview: "\\overrightarrow{AB}", glyph: "AB⃗", wide: true },
+        { ml: "\\widehat{#@}", fallback: "\\widehat{ABC}", preview: "\\widehat{ABC}", glyph: "Â", wide: true },
+        { ml: "\\triangle", fallback: "\\triangle", preview: "\\triangle", glyph: "△" },
+        { ml: "\\perp", fallback: "\\perp", preview: "\\perp", glyph: "⊥" },
+        { ml: "\\parallel", fallback: "\\parallel", preview: "\\parallel", glyph: "∥" },
+        { ml: "\\angle", fallback: "\\angle", preview: "\\angle", glyph: "∠" },
+        { ml: "^\\circ", fallback: "^\\circ", preview: "{}^{\\circ}", glyph: "°" }
+      ]
+    },
+    {
+      id: "trig",
+      title: "Lượng giác",
+      items: [
+        { ml: "\\sin", fallback: "\\sin", preview: "\\sin", glyph: "sin" },
+        { ml: "\\cos", fallback: "\\cos", preview: "\\cos", glyph: "cos" },
+        { ml: "\\tan", fallback: "\\tan", preview: "\\tan", glyph: "tan" },
+        { ml: "\\cot", fallback: "\\cot", preview: "\\cot", glyph: "cot" },
+        { ml: "\\arcsin", fallback: "\\arcsin", preview: "\\arcsin", glyph: "arcsin", wide: true },
+        { ml: "\\arccos", fallback: "\\arccos", preview: "\\arccos", glyph: "arccos", wide: true },
+        { ml: "\\arctan", fallback: "\\arctan", preview: "\\arctan", glyph: "arctan", wide: true }
+      ]
+    },
+    {
+      id: "calculus",
+      title: "Giải tích",
+      items: [
+        { ml: "\\lim_{x \\to #?}", fallback: "\\lim_{x \\to }", preview: "\\lim_{x \\to \\square}", glyph: "lim", wide: true },
+        { ml: "\\int_{#?}^{#?}", fallback: "\\int_{}^{}", preview: "\\int_{\\square}^{\\square}", glyph: "∫" },
+        { ml: "\\sum_{#?}^{#?}", fallback: "\\sum_{}^{}", preview: "\\sum_{\\square}^{\\square}", glyph: "∑" },
+        { ml: "\\log_{#?}#?", fallback: "\\log_{}", preview: "\\log_{\\square}\\square", glyph: "log", wide: true },
+        { ml: "\\ln", fallback: "\\ln", preview: "\\ln", glyph: "ln" },
+        { ml: "e^{#?}", fallback: "e^{}", preview: "e^{\\square}", glyph: "eˣ" },
+        { ml: "y'", fallback: "y'", preview: "y'", glyph: "y'" },
+        { ml: "f'(x)", fallback: "f'(x)", preview: "f'(x)", glyph: "f'(x)", wide: true }
+      ]
+    }
+  ];
+
+  function getEditorMathFieldValue() {
+    if (!dom.editorMathField) return "";
+    if (typeof dom.editorMathField.getValue === "function") {
+      try {
+        return String(dom.editorMathField.getValue("latex") || "");
+      } catch (_err) {
+        // Fallback sang thuộc tính .value
+      }
+    }
+    if (typeof dom.editorMathField.value === "string") {
+      return dom.editorMathField.value;
+    }
+    return (dom.editorMathField.textContent || "").trim();
+  }
+
+  function setEditorMathFieldValue(latex) {
+    if (!dom.editorMathField) return;
+    const clean = String(latex || "");
+    if (typeof dom.editorMathField.setValue === "function") {
+      try {
+        dom.editorMathField.setValue(clean, { suppressChangeNotifications: true });
+        return;
+      } catch (_err) {
+        // Fallback sang thuộc tính .value
+      }
+    }
+    try {
+      dom.editorMathField.value = clean;
+    } catch (_err2) {
+      dom.editorMathField.textContent = clean;
+    }
+  }
+
+  function getEditorLatex() {
+    if (state.mathLiveReady && !state.mathLiveFallbackMode && dom.editorMathField) {
+      const fromField = getEditorMathFieldValue().trim();
+      if (fromField) return fromField;
+    }
+    return dom.latexInput ? (dom.latexInput.value || "").trim() : "";
+  }
+
+  function renderEditorFallbackPreview(latex) {
+    if (!dom.editorFallbackPreview || !state.mathLiveFallbackMode) return;
+    const raw = String(latex || "").trim();
+    if (!raw) {
+      dom.editorFallbackPreview.innerHTML =
+        '<span class="preview-placeholder">Công thức sẽ hiển thị tại đây...</span>';
+      return;
+    }
+    const clean = stripOuterDelimiters(raw);
+    try {
+      dom.editorFallbackPreview.innerHTML = "";
+      temml.render(clean, dom.editorFallbackPreview, {
+        displayMode: false,
+        throwOnError: true
+      });
+    } catch (err) {
+      dom.editorFallbackPreview.innerHTML = "";
+      const errSpan = document.createElement("span");
+      errSpan.className = "preview-error";
+      errSpan.textContent =
+        "Lỗi cú pháp LaTeX: " + (err && err.message ? err.message : String(err));
+      dom.editorFallbackPreview.appendChild(errSpan);
+    }
+  }
+
+  function setEditorLatex(latex, opts) {
+    const clean = String(latex || "");
+    const updateField = !opts || opts.updateField !== false;
+    const updateTextarea = !opts || opts.updateTextarea !== false;
+
+    state.isSyncingEditor = true;
+    try {
+      if (updateField) setEditorMathFieldValue(clean);
+      if (updateTextarea && dom.latexInput) {
+        dom.latexInput.value = clean;
+      }
+      renderEditorFallbackPreview(clean);
+    } finally {
+      state.isSyncingEditor = false;
+    }
+  }
+
+  function initEditorMathFieldState() {
+    const initialLatex =
+      dom.latexInput && dom.latexInput.value.trim()
+        ? dom.latexInput.value.trim()
+        : DEFAULT_EDITOR_LATEX;
+    setEditorLatex(initialLatex, { updateField: true, updateTextarea: true });
+  }
+
+  function configureEditorMathFieldInstance() {
+    if (!dom.editorMathField) return;
+    try {
+      // Ẩn menu mặc định của MathLive vì tab Soạn công thức dùng menu biểu tượng ☰ chuyên biệt
+      dom.editorMathField.menuItems = [];
+    } catch (_err) {
+      // Bỏ qua nếu trình duyệt chưa nâng cấp phần tử
+    }
+  }
+
+  function openEditorSymbolMenu() {
+    if (!dom.editorSymbolPopup || !dom.btnEditorSymbolMenu) return;
+    state.editorSymbolMenuOpen = true;
+    dom.editorSymbolPopup.classList.remove("hidden");
+    dom.btnEditorSymbolMenu.classList.add("open");
+    dom.btnEditorSymbolMenu.setAttribute("aria-expanded", "true");
+  }
+
+  function closeEditorSymbolMenu() {
+    if (!dom.editorSymbolPopup || !dom.btnEditorSymbolMenu) return;
+    state.editorSymbolMenuOpen = false;
+    dom.editorSymbolPopup.classList.add("hidden");
+    dom.btnEditorSymbolMenu.classList.remove("open");
+    dom.btnEditorSymbolMenu.setAttribute("aria-expanded", "false");
+  }
+
+  function toggleEditorSymbolMenu() {
+    if (state.editorSymbolMenuOpen) {
+      closeEditorSymbolMenu();
+    } else {
+      openEditorSymbolMenu();
+    }
+  }
+
+  function insertEditorSymbol(item) {
+    if (!item) return;
+    const mlSnippet = item.ml || item.fallback || "";
+    const fbSnippet = item.fallback || item.ml || "";
+
+    if (
+      state.mathLiveReady &&
+      !state.mathLiveFallbackMode &&
+      dom.editorMathField &&
+      typeof dom.editorMathField.executeCommand === "function"
+    ) {
+      try {
+        dom.editorMathField.focus();
+        dom.editorMathField.executeCommand(["insert", mlSnippet, { focus: true }]);
+        const updated = getEditorMathFieldValue();
+        state.isSyncingEditor = true;
+        try {
+          if (dom.latexInput) dom.latexInput.value = updated;
+        } finally {
+          state.isSyncingEditor = false;
+        }
+        closeEditorSymbolMenu();
+        return;
+      } catch (_err) {
+        // Fallback chèn trực tiếp vào ô LaTeX
+      }
+    }
+
+    if (dom.latexInput) {
+      const input = dom.latexInput;
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      input.value = input.value.slice(0, start) + fbSnippet + input.value.slice(end);
+      const cursorPos = start + fbSnippet.length;
+      input.setSelectionRange(cursorPos, cursorPos);
+      input.focus();
+      setEditorMathFieldValue(input.value);
+      renderEditorFallbackPreview(input.value);
+    }
+    closeEditorSymbolMenu();
+  }
+
+  function renderEditorSymbolPalette() {
+    if (!dom.editorSymbolPopup) return;
+    dom.editorSymbolPopup.innerHTML = "";
+
+    EDITOR_SYMBOL_GROUPS.forEach((group) => {
+      const section = document.createElement("div");
+      section.className = "editor-sym-group";
+
+      const title = document.createElement("div");
+      title.className = "editor-sym-group-title";
+      title.textContent = group.title;
+      section.appendChild(title);
+
+      const grid = document.createElement("div");
+      grid.className = "editor-sym-grid";
+
+      group.items.forEach((item) => {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = item.wide ? "editor-sym-cell wide" : "editor-sym-cell";
+        cell.setAttribute("aria-label", item.fallback || item.ml);
+
+        // Hiển thị DUY NHẤT biểu tượng toán học sắc nét căn giữa, tuyệt đối không kèm chú thích văn bản
+        let rendered = false;
+        if (typeof temml !== "undefined" && typeof temml.render === "function" && item.preview) {
+          try {
+            temml.render(item.preview, cell, {
+              displayMode: false,
+              throwOnError: true
+            });
+            rendered = true;
+          } catch (_err) {
+            rendered = false;
+          }
+        }
+        if (!rendered) {
+          cell.textContent = item.glyph || item.fallback || "";
+        }
+
+        cell.addEventListener("click", (event) => {
+          event.stopPropagation();
+          insertEditorSymbol(item);
+        });
+
+        grid.appendChild(cell);
+      });
+
+      section.appendChild(grid);
+      dom.editorSymbolPopup.appendChild(section);
+    });
+  }
+
   function activateMathLiveReady() {
     state.mathLiveReady = true;
     state.mathLiveFallbackMode = false;
@@ -8376,6 +8831,14 @@
       setVisualMathFieldValue(currentVal);
       extendMathLiveMenuItems(dom.visualMathEditor, 0);
     }
+
+    if (dom.editorFallbackPreview) dom.editorFallbackPreview.classList.add("hidden");
+    if (dom.editorMathField) {
+      dom.editorMathField.classList.remove("hidden");
+      configureEditorMathFieldInstance();
+      const editorVal = dom.latexInput ? dom.latexInput.value : DEFAULT_EDITOR_LATEX;
+      setEditorMathFieldValue(editorVal);
+    }
   }
 
   function activateMathLiveFallback() {
@@ -8387,6 +8850,10 @@
     if (dom.visualLatexWrap) dom.visualLatexWrap.classList.remove("hidden");
     if (dom.btnToggleVisualLatex) dom.btnToggleVisualLatex.textContent = "Ẩn mã LaTeX";
     renderVisualFallbackPreview(dom.visualLatexInput ? dom.visualLatexInput.value : "");
+
+    if (dom.editorMathField) dom.editorMathField.classList.add("hidden");
+    if (dom.editorFallbackPreview) dom.editorFallbackPreview.classList.remove("hidden");
+    renderEditorFallbackPreview(dom.latexInput ? dom.latexInput.value : "");
   }
 
   /**
@@ -9251,26 +9718,65 @@
       };
     }
 
+    if (targetPayload.targetKind === "latex") {
+      docEl.setAttributeNS(xmlNsUri, "xmlns:w", wNs);
+      const latexText = String(targetPayload.latexText || "");
+      if (!latexText) {
+        throw new Error("Thiếu chuỗi LaTeX để thay thế.");
+      }
+
+      const runEl = xmlDoc.createElementNS(wNs, "w:r");
+      const tEl = xmlDoc.createElementNS(wNs, "w:t");
+      tEl.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
+      tEl.textContent = latexText;
+      runEl.appendChild(tEl);
+
+      const replaced = replaceTargetInBodyDom(xmlDoc, target, runEl);
+      if (!replaced) {
+        return { action: "insertEnd", reason: "replaceFailed" };
+      }
+
+      const serializer = new XMLSerializer();
+      return {
+        action: "replacePatched",
+        ooxml: serializer.serializeToString(xmlDoc),
+        targetKind: target.kind
+      };
+    }
+
     return { action: "insertEnd", reason: "unsupportedTarget" };
   }
 
   /**
-   * Cập nhật công thức vừa sửa trực quan ngược lại vào vùng đang chọn trong Word
+   * Cập nhật công thức ngược lại vào vùng đang chọn trong Word
    * dưới dạng đối tượng MathType 7.0 (Equation.DSMT4) kèm ảnh vector EMF căn thẳng hàng dòng.
    * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên toàn bộ văn bản xung quanh khi bôi đen dư chữ.
    */
-  async function updateWordSelectionAsMathType() {
+  async function updateWordSelectionAsMathType(options) {
     if (!ensureWordAvailable() || state.isBusy) return false;
 
-    const latex = getVisualEditorLatex();
+    const fromEditor = Boolean(options && options.source === "editor");
+    const rawLatex =
+      options && typeof options.latex === "string"
+        ? options.latex
+        : getVisualEditorLatex();
+    const latex = stripOuterDelimiters(rawLatex);
     if (!latex) {
-      showStatus("Khung sửa trực quan đang trống. Vui lòng nhập hoặc chọn một công thức.", "warn");
+      showStatus(
+        fromEditor
+          ? "Khung soạn công thức đang trống. Vui lòng nhập công thức trước khi cập nhật."
+          : "Khung sửa trực quan đang trống. Vui lòng nhập hoặc chọn một công thức.",
+        "warn"
+      );
       return false;
     }
 
     const fontSizePt = Number((dom.optMathTypeFontSize && dom.optMathTypeFontSize.value) || 12);
     const useHighDpiPng = Boolean(dom.optMathTypePng && dom.optMathTypePng.checked);
-    const displayMode = Boolean(state.visualDisplayMode);
+    const displayMode =
+      options && typeof options.displayMode === "boolean"
+        ? options.displayMode
+        : Boolean(state.visualDisplayMode);
 
     setBusy(true, false);
     state.suppressSelectionCaptureUntil = Date.now() + 1200;
@@ -9331,8 +9837,10 @@
         await context.sync();
       });
 
-      state.visualSourceKind = "mathtype";
-      updateVisualSourceBadge("mathtype");
+      if (!fromEditor) {
+        state.visualSourceKind = "mathtype";
+        updateVisualSourceBadge("mathtype");
+      }
       addToHistory(latex, displayMode);
       const fmtLabel = preview.imageFormat === "png" ? "PNG 300 DPI" : "EMF";
       if (appliedAction === "replacePatched") {
@@ -9347,7 +9855,7 @@
         );
       } else {
         showStatus(
-          "Đã cập nhật công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vùng đang chọn.",
+          "Đã cập nhật công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vị trí đang chọn.",
           "success"
         );
       }
@@ -9362,20 +9870,33 @@
   }
 
   /**
-   * Cập nhật công thức vừa sửa trực quan ngược lại vào vùng đang chọn trong Word
+   * Cập nhật công thức ngược lại vào vùng đang chọn trong Word
    * dưới dạng Word Equation (OMML).
    * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên toàn bộ văn bản xung quanh khi bôi đen dư chữ.
    */
-  async function updateWordSelectionAsWordEquation() {
+  async function updateWordSelectionAsWordEquation(options) {
     if (!ensureWordAvailable() || state.isBusy) return false;
 
-    const latex = getVisualEditorLatex();
+    const fromEditor = Boolean(options && options.source === "editor");
+    const rawLatex =
+      options && typeof options.latex === "string"
+        ? options.latex
+        : getVisualEditorLatex();
+    const latex = stripOuterDelimiters(rawLatex);
     if (!latex) {
-      showStatus("Khung sửa trực quan đang trống. Vui lòng nhập hoặc chọn một công thức.", "warn");
+      showStatus(
+        fromEditor
+          ? "Khung soạn công thức đang trống. Vui lòng nhập công thức trước khi cập nhật."
+          : "Khung sửa trực quan đang trống. Vui lòng nhập hoặc chọn một công thức.",
+        "warn"
+      );
       return false;
     }
 
-    const displayMode = Boolean(state.visualDisplayMode);
+    const displayMode =
+      options && typeof options.displayMode === "boolean"
+        ? options.displayMode
+        : Boolean(state.visualDisplayMode);
 
     setBusy(true, false);
     state.suppressSelectionCaptureUntil = Date.now() + 1200;
@@ -9411,8 +9932,10 @@
         await context.sync();
       });
 
-      state.visualSourceKind = "omml";
-      updateVisualSourceBadge("omml");
+      if (!fromEditor) {
+        state.visualSourceKind = "omml";
+        updateVisualSourceBadge("omml");
+      }
       addToHistory(latex, displayMode);
       if (appliedAction === "replacePatched") {
         showStatus(
@@ -9425,11 +9948,84 @@
           "success"
         );
       } else {
-        showStatus("Đã cập nhật công thức thành Word Equation (OMML) tại vùng đang chọn.", "success");
+        showStatus("Đã cập nhật công thức thành Word Equation (OMML) tại vị trí đang chọn.", "success");
       }
       return true;
     } catch (err) {
       showStatus("Lỗi cập nhật Word Equation: " + formatWordApiError(err), "error");
+      return false;
+    } finally {
+      state.suppressSelectionCaptureUntil = Date.now() + 900;
+      setBusy(false, false);
+    }
+  }
+
+  /**
+   * Cập nhật công thức vào vùng đang chọn trong Word dưới dạng chuỗi văn bản LaTeX ($...$).
+   * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên văn bản xung quanh khi bôi đen dư chữ.
+   */
+  async function updateWordSelectionAsLatex(options) {
+    if (!ensureWordAvailable() || state.isBusy) return false;
+
+    const rawLatex =
+      options && typeof options.latex === "string"
+        ? options.latex
+        : getEditorLatex();
+    const latex = stripOuterDelimiters(rawLatex);
+    if (!latex) {
+      showStatus("Khung soạn công thức đang trống. Vui lòng nhập công thức trước khi cập nhật.", "warn");
+      return false;
+    }
+
+    const wrappedLatex = "$" + latex + "$";
+
+    setBusy(true, false);
+    state.suppressSelectionCaptureUntil = Date.now() + 1200;
+    try {
+      let appliedAction = "replaceDirect";
+      let appliedReason = "";
+
+      await Word.run(async (context) => {
+        const selection = context.document.getSelection();
+        const selOoxmlRes = selection.getOoxml();
+        await context.sync();
+
+        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+          targetKind: "latex",
+          latexText: wrappedLatex
+        });
+
+        appliedAction = patchResult.action;
+        appliedReason = patchResult.reason || "";
+
+        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
+          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
+        } else if (patchResult.action === "replaceDirect") {
+          selection.insertText(wrappedLatex, Word.InsertLocation.replace);
+        } else {
+          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
+          selection.insertText(wrappedLatex, Word.InsertLocation.end);
+        }
+        await context.sync();
+      });
+
+      addToHistory(latex, false);
+      if (appliedAction === "replacePatched") {
+        showStatus(
+          "Đã thay thế công thức thành chuỗi LaTeX ($...$) và giữ nguyên văn bản xung quanh.",
+          "success"
+        );
+      } else if (appliedAction === "insertEnd" && appliedReason === "plainTextProtected") {
+        showStatus(
+          "Vùng chọn chỉ có chữ thường nên đã chèn chuỗi LaTeX ($...$) vào cuối vùng chọn để không mất chữ.",
+          "success"
+        );
+      } else {
+        showStatus("Đã chèn/cập nhật chuỗi LaTeX ($...$) tại vị trí đang chọn.", "success");
+      }
+      return true;
+    } catch (err) {
+      showStatus("Lỗi cập nhật LaTeX: " + formatWordApiError(err), "error");
       return false;
     } finally {
       state.suppressSelectionCaptureUntil = Date.now() + 900;
@@ -9442,7 +10038,9 @@
   window.patchSelectionOoxmlSurgically = patchSelectionOoxmlSurgically;
   window.updateWordSelectionAsMathType = updateWordSelectionAsMathType;
   window.updateWordSelectionAsWordEquation = updateWordSelectionAsWordEquation;
+  window.updateWordSelectionAsLatex = updateWordSelectionAsLatex;
   window.extendMathLiveMenuItems = extendMathLiveMenuItems;
+  window.EDITOR_SYMBOL_GROUPS = EDITOR_SYMBOL_GROUPS;
 
   /* ------------------------------------------------------------------------
    * 11. KHỞI CHẠY OFFICE.ONREADY
