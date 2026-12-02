@@ -5535,20 +5535,23 @@
     const basePx = fontSizePt * ptToPx * (displayMode ? 1.12 : 1.0);
     const scale = 2; // 2x Retina để hiển thị rõ nét trên Word
 
-    function fontStr(sizePx, italic, bold) {
+    function fontStr(sizePx, italic, bold, useMathFont) {
       const style = italic ? "italic " : "";
-      const weight = bold ? "bold " : "";
-      return style + weight + Math.max(7, sizePx).toFixed(1) + 'px "Times New Roman", "Cambria Math", Georgia, serif';
+      const weight = bold ? "700 " : "400 ";
+      const stack = useMathFont
+        ? '"Cambria Math", "Segoe UI Symbol", "Times New Roman", serif'
+        : '"Times New Roman", "Cambria Math", Georgia, serif';
+      return style + weight + Math.max(7, sizePx).toFixed(1) + "px " + stack;
     }
 
-    function measureTextBox(text, sizePx, italic, bold) {
-      ctx.font = fontStr(sizePx, italic, bold);
+    function measureTextBox(text, sizePx, italic, bold, useMathFont) {
+      ctx.font = fontStr(sizePx, italic, bold, useMathFont);
       const m = ctx.measureText(text);
       const w = Math.max(m.width, sizePx * 0.25);
       const ascent = sizePx * 0.78;
       const descent = sizePx * 0.24;
       return { width: w, ascent, descent, draw: (c, x, y) => {
-        c.font = fontStr(sizePx, italic, bold);
+        c.font = fontStr(sizePx, italic, bold, useMathFont);
         c.fillText(text, x, y);
       }};
     }
@@ -5795,24 +5798,43 @@
             sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂"
           };
           const sym = symMap[node.op] || "∫";
-          const bigSize = sizePx * 1.55;
-          const symBox = measureTextBox(sym, bigSize, false, false);
-          const subBox = node.sub ? layoutSeq(node.sub, sizePx * 0.65) : null;
-          const supBox = node.sup ? layoutSeq(node.sup, sizePx * 0.65) : null;
-          const isInt = node.op.indexOf("int") !== -1;
+          const isInt = (node.op || "").indexOf("int") !== -1;
+          const bigSize = isInt ? sizePx * 1.65 : sizePx * 1.55;
+          const limSize = sizePx * 0.62;
+          const symBox = measureTextBox(sym, bigSize, false, false, true);
+          const subBox = node.sub ? layoutSeq(node.sub, limSize) : null;
+          const supBox = node.sup ? layoutSeq(node.sup, limSize) : null;
 
           if (isInt) {
-            const limW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
-            const supY = sizePx * 0.85;
-            const subY = sizePx * 0.58;
+            ctx.font = fontStr(bigSize, false, false, true);
+            const mInt = ctx.measureText(sym);
+            const bboxRight =
+              mInt && typeof mInt.actualBoundingBoxRight === "number" && mInt.actualBoundingBoxRight > 0
+                ? mInt.actualBoundingBoxRight
+                : 0;
+            const minIntRatio =
+              node.op === "iiint" ? 1.24 :
+              node.op === "iint" ? 0.90 :
+              node.op === "oint" ? 0.68 :
+              0.62;
+            const intWidth = Math.max(symBox.width, bboxRight, bigSize * minIntRatio);
+            const upperOffset = intWidth + sizePx * 0.12;
+            const lowerOffset = intWidth * 0.72;
+            const supY = sizePx * 0.96;
+            const subY = sizePx * 0.72;
+            const rightEdge = Math.max(
+              intWidth,
+              supBox ? upperOffset + supBox.width : 0,
+              subBox ? lowerOffset + subBox.width : 0
+            );
             return {
-              width: symBox.width + limW + sizePx * 0.2,
+              width: rightEdge + sizePx * 0.18,
               ascent: Math.max(symBox.ascent * 0.88, supBox ? supY + supBox.ascent : 0),
-              descent: Math.max(symBox.descent + sizePx * 0.22, subBox ? subY + subBox.descent : 0),
+              descent: Math.max(symBox.descent + sizePx * 0.24, subBox ? subY + subBox.descent : 0),
               draw: (c, x, y) => {
-                symBox.draw(c, x, y + sizePx * 0.16);
-                if (supBox) supBox.draw(c, x + symBox.width + 1, y - supY);
-                if (subBox) subBox.draw(c, x + symBox.width - 1, y + subY);
+                symBox.draw(c, x, y + sizePx * 0.22);
+                if (supBox) supBox.draw(c, x + upperOffset, y - supY);
+                if (subBox) subBox.draw(c, x + lowerOffset, y + subY);
               }
             };
           }
@@ -6416,26 +6438,63 @@
             sum: "∑", prod: "∏", coprod: "∐", bigcup: "⋃", bigcap: "⋂"
           };
           const sym = symMap[node.op] || "∫";
-          const bigSizeU = Math.round(sizeU * 1.55);
+          const isInt = (node.op || "").indexOf("int") !== -1;
+          // Dấu tích phân dùng Cambria Math kích thước 1.65 * fontSize, nét thường (lfWeight = 400)
+          const bigSizeU = Math.round(sizeU * (isInt ? 1.65 : 1.55));
           const limSizeU = Math.max(96, Math.round(sizeU * 0.62));
           const limCtx = { fracDepth: curCtx.fracDepth, inScript: true };
           const symBox = measureTextRun(sym, bigSizeU, false, false);
           const subBox = node.sub ? layoutSeq(node.sub, limSizeU, limCtx) : null;
           const supBox = node.sup ? layoutSeq(node.sup, limSizeU, limCtx) : null;
-          const isInt = (node.op || "").indexOf("int") !== -1;
 
           if (isInt) {
-            const limW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
-            const supY = Math.round(sizeU * 0.84);
-            const subY = Math.round(sizeU * 0.56);
+            // Tính bề rộng thực của dấu tích phân (kể cả phần móc trên vươn sang phải trong Cambria Math)
+            let intVisualW = symBox.width;
+            if (measureCtx) {
+              try {
+                const pxSize = (bigSizeU / UNITS_PER_PT) * (96 / 72);
+                measureCtx.font =
+                  "400 " +
+                  Math.max(6, pxSize).toFixed(2) +
+                  'px "Cambria Math", "Segoe UI Symbol", "Times New Roman", serif';
+                const mInt = measureCtx.measureText(sym);
+                if (
+                  mInt &&
+                  typeof mInt.actualBoundingBoxRight === "number" &&
+                  mInt.actualBoundingBoxRight > 0
+                ) {
+                  const bboxRightU = Math.round((mInt.actualBoundingBoxRight * 72 / 96) * UNITS_PER_PT);
+                  if (bboxRightU > intVisualW) intVisualW = bboxRightU;
+                }
+              } catch (_err) {
+                // Giữ nguyên symBox.width
+              }
+            }
+            const minIntRatio =
+              node.op === "iiint" ? 1.24 :
+              node.op === "iint" ? 0.90 :
+              node.op === "oint" ? 0.68 :
+              0.62;
+            const intWidth = Math.max(intVisualW, Math.round(bigSizeU * minIntRatio));
+
+            // Tách riêng tọa độ ngang cho cận trên (thoát hẳn móc trên) và cận dưới (gọn sát chân dưới)
+            const upperOffset = intWidth + Math.round(sizeU * 0.12);
+            const lowerOffset = Math.round(intWidth * 0.72);
+            const supY = Math.round(sizeU * 0.96);
+            const subY = Math.round(sizeU * 0.72);
+            const rightExtent = Math.max(
+              intWidth,
+              supBox ? upperOffset + supBox.width : 0,
+              subBox ? lowerOffset + subBox.width : 0
+            );
             return {
-              width: symBox.width + limW + Math.round(sizeU * 0.18),
+              width: rightExtent + Math.round(sizeU * 0.18),
               ascent: Math.max(Math.round(symBox.ascent * 0.88), supBox ? supY + supBox.ascent : 0),
-              descent: Math.max(symBox.descent + Math.round(sizeU * 0.22), subBox ? subY + subBox.descent : 0),
+              descent: Math.max(symBox.descent + Math.round(sizeU * 0.24), subBox ? subY + subBox.descent : 0),
               draw: (emf, x, y) => {
-                symBox.draw(emf, x, y + Math.round(sizeU * 0.16));
-                if (supBox) supBox.draw(emf, x + symBox.width + Math.round(sizeU * 0.04), y - supY);
-                if (subBox) subBox.draw(emf, x + symBox.width - Math.round(sizeU * 0.02), y + subY);
+                symBox.draw(emf, x, y + Math.round(sizeU * 0.22));
+                if (supBox) supBox.draw(emf, x + upperOffset, y - supY);
+                if (subBox) subBox.draw(emf, x + lowerOffset, y + subY);
               }
             };
           }
@@ -7380,7 +7439,7 @@
         const drawSub = (subStr, sxU, useMathFont) => {
           if (!subStr) return;
           const effItalic = useMathFont ? (italic && isGreekChar(subStr[0])) : italic;
-          const prefix = (effItalic ? "italic " : "") + (bold ? "bold " : "");
+          const prefix = (effItalic ? "italic " : "") + (bold ? "700 " : "400 ");
           const fontStack = useMathFont
             ? '"Cambria Math", "Segoe UI Symbol", "Times New Roman", serif'
             : '"Times New Roman", serif';
