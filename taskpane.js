@@ -5442,18 +5442,13 @@
       }};
     }
 
-    function isUnarySignAtPreview(nodes, idx) {
+    function isLeadingSignAtPreview(nodes, idx) {
       const node = nodes[idx];
       if (!node || node.kind !== "char") return false;
-      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+") return false;
+      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+" && node.ch !== "±" && node.ch !== "∓") return false;
       let p = idx - 1;
       while (p >= 0 && nodes[p] && nodes[p].kind === "space") p -= 1;
-      if (p < 0) return true;
-      const prev = nodes[p];
-      if (prev.kind === "char") {
-        return /^[=<>≤≥≠≈≡∼(\[{,;:+−\-±∓×÷·→←↔⇒⇐⇔∈∉⊂⊃⊆⊇∧∨]$/.test(prev.ch || "");
-      }
-      return prev.kind === "nary" || prev.kind === "lim" || prev.kind === "func";
+      return p < 0;
     }
 
     function layoutSeq(nodes, sizePx) {
@@ -5461,9 +5456,9 @@
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
-        const isUnary = isUnarySignAtPreview(nodes, i);
+        const isLeading = isLeadingSignAtPreview(nodes, i);
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizePx, isUnary);
+          const baseBox = layoutNode(node, sizePx, isLeading);
           const subBox = next.sub ? layoutSeq(next.sub, sizePx * 0.68) : null;
           const supBox = next.sup ? layoutSeq(next.sup, sizePx * 0.68) : null;
           const scriptW = Math.max(subBox ? subBox.width : 0, supBox ? supBox.width : 0);
@@ -5483,7 +5478,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizePx, isUnary));
+          boxes.push(layoutNode(node, sizePx, isLeading));
         }
       }
 
@@ -5510,20 +5505,61 @@
       };
     }
 
-    function layoutNode(node, sizePx, isUnarySign) {
+    function layoutNode(node, sizePx, isLeadingSign) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
 
       switch (node.kind) {
         case "char": {
+          const ch = node.ch || "";
+          // Vẽ dấu trừ ('-' 0x2D và '−' \u2212) bằng nét ngang vector chuẩn (không dùng ký tự font)
+          if (ch === "-" || ch === "−") {
+            const padL = isLeadingSign ? 0 : sizePx * 0.24;
+            const barW = sizePx * 0.56;
+            const padR = sizePx * 0.24;
+            const strokePx = Math.max(0.8, sizePx * 0.055);
+            const axisOffset = sizePx * 0.30;
+            return {
+              width: padL + barW + padR,
+              ascent: sizePx * 0.78,
+              descent: sizePx * 0.24,
+              draw: (c, x, y) => {
+                const prevCap = c.lineCap;
+                const lineY = y - axisOffset;
+                c.beginPath();
+                c.lineCap = "butt";
+                c.lineWidth = strokePx;
+                c.moveTo(x + padL, lineY);
+                c.lineTo(x + padL + barW, lineY);
+                c.stroke();
+                c.lineCap = prevCap;
+              }
+            };
+          }
+
           const isVar = node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK;
-          const isOp = !isUnarySign && /^[+=−<>≤≥≠≈±×÷·∈→⇒⇔]$/.test(node.ch);
-          const pad = isOp ? sizePx * 0.16 : 0;
-          const inner = measureTextBox(node.ch, sizePx, isVar, node.tf === MT_FN_VECTOR);
+          const isAddOp = ch === "+" || ch === "±" || ch === "∓";
+          const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
+          const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
+          const padL = isAddOp
+            ? (isLeadingSign ? 0 : sizePx * 0.24)
+            : isRelOp
+            ? sizePx * 0.28
+            : isOtherBinOp
+            ? sizePx * 0.22
+            : 0;
+          const padR = isAddOp
+            ? sizePx * 0.24
+            : isRelOp
+            ? sizePx * 0.28
+            : isOtherBinOp
+            ? sizePx * 0.22
+            : 0;
+          const inner = measureTextBox(ch, sizePx, isVar, node.tf === MT_FN_VECTOR);
           return {
-            width: inner.width + pad * 2,
+            width: padL + inner.width + padR,
             ascent: inner.ascent,
             descent: inner.descent,
-            draw: (c, x, y) => inner.draw(c, x + pad, y)
+            draw: (c, x, y) => inner.draw(c, x + padL, y)
           };
         }
 
@@ -5980,18 +6016,13 @@
 
     const STANDARD_STROKE_U = Math.round(0.6 * UNITS_PER_PT); // 0.6pt = 12 Twips chuẩn MathType gốc
 
-    function isUnarySignAt(nodes, idx) {
+    function isLeadingSignAt(nodes, idx) {
       const node = nodes[idx];
       if (!node || node.kind !== "char") return false;
-      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+") return false;
+      if (node.ch !== "−" && node.ch !== "-" && node.ch !== "+" && node.ch !== "±" && node.ch !== "∓") return false;
       let p = idx - 1;
       while (p >= 0 && nodes[p] && nodes[p].kind === "space") p -= 1;
-      if (p < 0) return true;
-      const prev = nodes[p];
-      if (prev.kind === "char") {
-        return /^[=<>≤≥≠≈≡∼(\[{,;:+−\-±∓×÷·→←↔⇒⇐⇔∈∉⊂⊃⊆⊇∧∨]$/.test(prev.ch || "");
-      }
-      return prev.kind === "nary" || prev.kind === "lim" || prev.kind === "func";
+      return p < 0;
     }
 
     function layoutSeq(nodes, sizeU, ctx) {
@@ -6000,10 +6031,10 @@
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const next = nodes[i + 1];
-        const isUnary = isUnarySignAt(nodes, i);
+        const isLeading = isLeadingSignAt(nodes, i);
 
         if (next && next.kind === "script" && node.kind !== "nary" && node.kind !== "lim") {
-          const baseBox = layoutNode(node, sizeU, curCtx, isUnary);
+          const baseBox = layoutNode(node, sizeU, curCtx, isLeading);
           const scriptSizeU = Math.max(100, Math.round(sizeU * 0.64));
           const scriptCtx = { fracDepth: curCtx.fracDepth, inScript: true };
           const subBox = next.sub ? layoutSeq(next.sub, scriptSizeU, scriptCtx) : null;
@@ -6027,7 +6058,7 @@
           });
           i += 1;
         } else {
-          boxes.push(layoutNode(node, sizeU, curCtx, isUnary));
+          boxes.push(layoutNode(node, sizeU, curCtx, isLeading));
         }
       }
 
@@ -6054,31 +6085,64 @@
       };
     }
 
-    function layoutNode(node, sizeU, ctx, isUnarySign) {
+    function layoutNode(node, sizeU, ctx, isLeadingSign) {
       if (!node) return { width: 0, ascent: 0, descent: 0, draw: () => {} };
       const curCtx = ctx || { fracDepth: 0, inScript: false };
 
       switch (node.kind) {
         case "char": {
           const ch = node.ch || "";
+          // Vẽ dấu trừ ('-' 0x2D và '−' \u2212) bằng nét ngang vector sắc nét (không dùng EMR_EXTTEXTOUTW)
+          // để loại bỏ sai lệch bề rộng glyph Cambria Math trên Windows GDI.
+          if (ch === "-" || ch === "−") {
+            const padL = isLeadingSign ? 0 : Math.round(sizeU * 0.24);
+            const barW = Math.round(sizeU * 0.56);
+            const padR = Math.round(sizeU * 0.24);
+            const strokeU = Math.max(1, Math.round(sizeU * 0.055)); // ~0.66pt ở cỡ 12pt
+            const axisOffset = Math.round(sizeU * 0.30); // Căn giữa chuẩn theo chiều cao dấu '+' và '='
+            return {
+              width: padL + barW + padR,
+              ascent: Math.round(sizeU * 0.80),
+              descent: Math.round(sizeU * 0.24),
+              draw: (emf, x, y) => {
+                const lineY = y - axisOffset;
+                emf.drawLine(x + padL, lineY, x + padL + barW, lineY, strokeU);
+              }
+            };
+          }
+
           const isLogicArrow = isLogicArrowChar(ch);
           // Chuẩn hóa kích thước mũi tên logic (⇔, ⇒, ⇐, ↔) bằng 1.1x cỡ chữ cơ bản & căn giữa theo trục ngang dấu '='
           const charSizeU = isLogicArrow ? Math.round(sizeU * 1.1) : sizeU;
           const isItalic = !isLogicArrow && (node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK);
           const isBold = node.tf === MT_FN_VECTOR;
-          const isBinaryOp = !isUnarySign && /^[+=−<>≤≥≠≈≡±∓×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
-          const pad = isLogicArrow
-            ? Math.round(sizeU * 0.20)
-            : isBinaryOp
-            ? Math.round(sizeU * 0.16)
+          const isAddOp = ch === "+" || ch === "±" || ch === "∓";
+          const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
+          const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←∧∨⊥∥∼]$/.test(ch);
+
+          // Đảm bảo dấu '+' có tổng chiều rộng chuẩn: padL (0.24 * fontSize, hoặc 0 ở đầu dòng) + glyphW + padR (0.24 * fontSize)
+          const padL = isAddOp
+            ? (isLeadingSign ? 0 : Math.round(sizeU * 0.24))
+            : isRelOp || isLogicArrow
+            ? Math.round(sizeU * 0.28)
+            : isOtherBinOp
+            ? Math.round(sizeU * 0.22)
             : 0;
+          const padR = isAddOp
+            ? Math.round(sizeU * 0.24)
+            : isRelOp || isLogicArrow
+            ? Math.round(sizeU * 0.28)
+            : isOtherBinOp
+            ? Math.round(sizeU * 0.22)
+            : 0;
+
           const inner = measureTextRun(ch, charSizeU, isItalic, isBold);
           const arrowAxisShiftY = isLogicArrow ? Math.round((charSizeU - sizeU) * 0.30) : 0;
           return {
-            width: inner.width + pad * 2,
+            width: padL + inner.width + padR,
             ascent: Math.max(inner.ascent, Math.round(sizeU * 0.80)),
             descent: Math.max(inner.descent, Math.round(sizeU * 0.24)),
-            draw: (emf, x, y) => inner.draw(emf, x + pad, y - arrowAxisShiftY)
+            draw: (emf, x, y) => inner.draw(emf, x + padL, y - arrowAxisShiftY)
           };
         }
 
