@@ -9087,11 +9087,20 @@
       let selectionText = "";
       await Word.run(async (context) => {
         const selection = context.document.getSelection();
-        selection.load("text");
-        const ooxml = selection.getOoxml();
+        selection.load(["isEmpty", "text"]);
         await context.sync();
-        ooxmlValue = ooxml.value || "";
         selectionText = selection.text || "";
+        if (selection.isEmpty === true) {
+          ooxmlValue = "";
+          return;
+        }
+        try {
+          const ooxml = selection.getOoxml();
+          await context.sync();
+          ooxmlValue = ooxml.value || "";
+        } catch (_ooxmlErr) {
+          ooxmlValue = "";
+        }
       });
 
       const detected = extractSingleFormulaFromSelectionOoxml(ooxmlValue, selectionText);
@@ -9802,15 +9811,8 @@
         objectId: "_" + (1750000000 + uniqueNum)
       });
 
-      let appliedAction = "replaceDirect";
-      let appliedReason = "";
-
-      await Word.run(async (context) => {
-        const selection = context.document.getSelection();
-        const selOoxmlRes = selection.getOoxml();
-        await context.sync();
-
-        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+      const applyResult = await applySafeSelectionFormulaUpdate({
+        targetPayload: {
           targetKind: "mathtype",
           imageFormat: preview.imageFormat,
           imageBase64:
@@ -9821,21 +9823,11 @@
           widthPt: preview.widthPt,
           heightPt: preview.heightPt,
           depthPt: preview.depthPt
-        });
-
-        appliedAction = patchResult.action;
-        appliedReason = patchResult.reason || "";
-
-        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
-          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
-        } else if (patchResult.action === "replaceDirect") {
-          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
-        } else {
-          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
-          selection.insertOoxml(directOoxml, Word.InsertLocation.end);
-        }
-        await context.sync();
+        },
+        directOoxml
       });
+      const appliedAction = applyResult.action;
+      const appliedReason = applyResult.reason || "";
 
       if (!fromEditor) {
         state.visualSourceKind = "mathtype";
@@ -9855,7 +9847,7 @@
         );
       } else {
         showStatus(
-          "Đã cập nhật công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vị trí đang chọn.",
+          "Đã chèn/cập nhật công thức MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vị trí con trỏ.",
           "success"
         );
       }
@@ -9870,9 +9862,95 @@
   }
 
   /**
+   * Thực thi chèn hoặc cập nhật công thức vào vùng chọn Word một cách an toàn tuyệt đối
+   * trên cả Word Windows và Word macOS:
+   *  1. Kiểm tra selection.load(["isEmpty", "text"]): nếu selection.isEmpty === true
+   *     thì tuyệt đối KHÔNG gọi selection.getOoxml(), chèn thẳng tại con trỏ.
+   *  2. Khi selection.isEmpty === false: bọc selection.getOoxml() trong try/catch để
+   *     thực hiện thay thế giữ nguyên văn bản xung quanh (Surgical OOXML Replacement).
+   *  3. Nếu selection.getOoxml() vẫn ném GeneralException -> tự động fallback mượt mà
+   *     sang một Word.run sạch để chèn trực tiếp, không bao giờ hiện thông báo lỗi đỏ.
+   */
+  async function applySafeSelectionFormulaUpdate({ targetPayload, directOoxml, directLatexText }) {
+    const isLatexText = typeof directLatexText === "string" && directLatexText.length > 0;
+    let appliedAction = "replaceDirect";
+    let appliedReason = "";
+    let needsFallbackReplace = false;
+
+    await Word.run(async (context) => {
+      const selection = context.document.getSelection();
+      selection.load(["isEmpty", "text"]);
+      await context.sync();
+
+      // Bước 1: Con trỏ trống -> tuyệt đối KHÔNG gọi getOoxml(), chèn thẳng công thức mới
+      if (selection.isEmpty === true) {
+        if (isLatexText) {
+          selection.insertText(directLatexText, Word.InsertLocation.replace);
+        } else {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
+        }
+        await context.sync();
+        appliedAction = "insertCaret";
+        appliedReason = "emptySelection";
+        return;
+      }
+
+      // Bước 2: Vùng đang bôi đen -> bọc selection.getOoxml() trong try/catch
+      let selOoxml = "";
+      try {
+        const selOoxmlRes = selection.getOoxml();
+        await context.sync();
+        selOoxml = selOoxmlRes.value || "";
+      } catch (_ooxmlErr) {
+        needsFallbackReplace = true;
+        return;
+      }
+
+      const patchResult = patchSelectionOoxmlSurgically(selOoxml, targetPayload);
+      appliedAction = patchResult.action;
+      appliedReason = patchResult.reason || "";
+
+      if (patchResult.action === "replacePatched" && patchResult.ooxml) {
+        selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
+      } else if (patchResult.action === "replaceDirect") {
+        if (isLatexText) {
+          selection.insertText(directLatexText, Word.InsertLocation.replace);
+        } else {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
+        }
+      } else {
+        // Bảo vệ vùng chỉ có chữ thường: chèn vào cuối vùng chọn, không xóa chữ
+        if (isLatexText) {
+          selection.insertText(directLatexText, Word.InsertLocation.end);
+        } else {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.end);
+        }
+      }
+      await context.sync();
+    });
+
+    // Bước 3: Fallback sạch trên Word.run mới nếu selection.getOoxml() ném GeneralException
+    if (needsFallbackReplace) {
+      await Word.run(async (context) => {
+        const selection = context.document.getSelection();
+        if (isLatexText) {
+          selection.insertText(directLatexText, Word.InsertLocation.replace);
+        } else {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
+        }
+        await context.sync();
+      });
+      appliedAction = "replaceDirect";
+      appliedReason = "ooxmlFallback";
+    }
+
+    return { action: appliedAction, reason: appliedReason };
+  }
+
+  /**
    * Cập nhật công thức ngược lại vào vùng đang chọn trong Word
    * dưới dạng Word Equation (OMML).
-   * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên toàn bộ văn bản xung quanh khi bôi đen dư chữ.
+   * Áp dụng kiểm tra selection.isEmpty + try/catch fallback và Surgical OOXML Replacement.
    */
   async function updateWordSelectionAsWordEquation(options) {
     if (!ensureWordAvailable() || state.isBusy) return false;
@@ -9904,33 +9982,16 @@
       const oMathXml = latexToOmmlElement(latex, displayMode);
       const directOoxml = buildWordOoxml(oMathXml, displayMode);
 
-      let appliedAction = "replaceDirect";
-      let appliedReason = "";
-
-      await Word.run(async (context) => {
-        const selection = context.document.getSelection();
-        const selOoxmlRes = selection.getOoxml();
-        await context.sync();
-
-        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+      const applyResult = await applySafeSelectionFormulaUpdate({
+        targetPayload: {
           targetKind: "omml",
           oMathXml,
           displayMode
-        });
-
-        appliedAction = patchResult.action;
-        appliedReason = patchResult.reason || "";
-
-        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
-          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
-        } else if (patchResult.action === "replaceDirect") {
-          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
-        } else {
-          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
-          selection.insertOoxml(directOoxml, Word.InsertLocation.end);
-        }
-        await context.sync();
+        },
+        directOoxml
       });
+      const appliedAction = applyResult.action;
+      const appliedReason = applyResult.reason || "";
 
       if (!fromEditor) {
         state.visualSourceKind = "omml";
@@ -9948,7 +10009,7 @@
           "success"
         );
       } else {
-        showStatus("Đã cập nhật công thức thành Word Equation (OMML) tại vị trí đang chọn.", "success");
+        showStatus("Đã chèn/cập nhật công thức Word Equation (OMML) tại vị trí con trỏ.", "success");
       }
       return true;
     } catch (err) {
@@ -9962,7 +10023,7 @@
 
   /**
    * Cập nhật công thức vào vùng đang chọn trong Word dưới dạng chuỗi văn bản LaTeX ($...$).
-   * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên văn bản xung quanh khi bôi đen dư chữ.
+   * Áp dụng kiểm tra selection.isEmpty + try/catch fallback và Surgical OOXML Replacement.
    */
   async function updateWordSelectionAsLatex(options) {
     if (!ensureWordAvailable() || state.isBusy) return false;
@@ -9982,32 +10043,15 @@
     setBusy(true, false);
     state.suppressSelectionCaptureUntil = Date.now() + 1200;
     try {
-      let appliedAction = "replaceDirect";
-      let appliedReason = "";
-
-      await Word.run(async (context) => {
-        const selection = context.document.getSelection();
-        const selOoxmlRes = selection.getOoxml();
-        await context.sync();
-
-        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+      const applyResult = await applySafeSelectionFormulaUpdate({
+        targetPayload: {
           targetKind: "latex",
           latexText: wrappedLatex
-        });
-
-        appliedAction = patchResult.action;
-        appliedReason = patchResult.reason || "";
-
-        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
-          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
-        } else if (patchResult.action === "replaceDirect") {
-          selection.insertText(wrappedLatex, Word.InsertLocation.replace);
-        } else {
-          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
-          selection.insertText(wrappedLatex, Word.InsertLocation.end);
-        }
-        await context.sync();
+        },
+        directLatexText: wrappedLatex
       });
+      const appliedAction = applyResult.action;
+      const appliedReason = applyResult.reason || "";
 
       addToHistory(latex, false);
       if (appliedAction === "replacePatched") {
@@ -10021,7 +10065,7 @@
           "success"
         );
       } else {
-        showStatus("Đã chèn/cập nhật chuỗi LaTeX ($...$) tại vị trí đang chọn.", "success");
+        showStatus("Đã chèn/cập nhật chuỗi LaTeX ($...$) tại vị trí con trỏ.", "success");
       }
       return true;
     } catch (err) {
@@ -10036,6 +10080,7 @@
   window.onWordSelectionChanged = onWordSelectionChanged;
   window.extractSingleFormulaFromSelectionOoxml = extractSingleFormulaFromSelectionOoxml;
   window.patchSelectionOoxmlSurgically = patchSelectionOoxmlSurgically;
+  window.applySafeSelectionFormulaUpdate = applySafeSelectionFormulaUpdate;
   window.updateWordSelectionAsMathType = updateWordSelectionAsMathType;
   window.updateWordSelectionAsWordEquation = updateWordSelectionAsWordEquation;
   window.updateWordSelectionAsLatex = updateWordSelectionAsLatex;
