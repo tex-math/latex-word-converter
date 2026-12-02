@@ -8700,8 +8700,564 @@
   }
 
   /**
+   * Tạo chuỗi XML cho thẻ <w:r> chứa đối tượng MathType 7.0 (<w:object>) với rId và kích thước tùy chỉnh,
+   * dùng chung cho cơ chế thay thế phẫu thuật OOXML (Surgical OOXML Replacement).
+   */
+  function buildMathTypeRunXmlFragment(params) {
+    const widthNum = Math.max(6, Number((params && params.widthPt) || 24));
+    const heightNum = Math.max(8, Number((params && params.heightPt) || 14));
+    const depthNum = Math.max(
+      0,
+      Number((params && (params.depthPt !== undefined ? params.depthPt : params.descentPt)) || 0)
+    );
+    const widthPt = widthNum.toFixed(2);
+    const heightPt = heightNum.toFixed(2);
+    const dxaOrig = Math.max(20, Math.round(widthNum * 20));
+    const dyaOrig = Math.max(20, Math.round(heightNum * 20));
+    const posHalfPt = -Math.round(depthNum * 2);
+    const shapeId = (params && params.shapeId) || "_x0000_i1025";
+    const objectId = (params && params.objectId) || "_1700000001";
+    const rIdImg = (params && params.rIdImg) || "rId_img";
+    const rIdOle = (params && params.rIdOle) || "rId_ole";
+
+    const vmlShapeTypeT75 =
+      '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f">' +
+        '<v:stroke joinstyle="miter"/>' +
+        "<v:formulas>" +
+          '<v:f eqn="if lineDrawn pixelLineWidth 0"/>' +
+          '<v:f eqn="sum @0 1 0"/>' +
+          '<v:f eqn="sum 0 0 @1"/>' +
+          '<v:f eqn="prod @2 1 2"/>' +
+          '<v:f eqn="prod @3 21600 pixelWidth"/>' +
+          '<v:f eqn="prod @3 21600 pixelHeight"/>' +
+          '<v:f eqn="sum @0 0 1"/>' +
+          '<v:f eqn="prod @6 1 2"/>' +
+          '<v:f eqn="prod @7 21600 pixelWidth"/>' +
+          '<v:f eqn="sum @8 21600 0"/>' +
+          '<v:f eqn="prod @7 21600 pixelHeight"/>' +
+          '<v:f eqn="sum @10 21600 0"/>' +
+        "</v:formulas>" +
+        '<v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/>' +
+        '<o:lock v:ext="edit" aspectratio="t"/>' +
+      "</v:shapetype>";
+
+    return (
+      "<w:r>" +
+        '<w:rPr><w:position w:val="' + posHalfPt + '"/></w:rPr>' +
+        '<w:object w:dxaOrig="' + dxaOrig + '" w:dyaOrig="' + dyaOrig + '">' +
+          vmlShapeTypeT75 +
+          '<v:shape id="' + escapeXml(shapeId) + '" type="#_x0000_t75" style="width:' + widthPt + "pt;height:" + heightPt + 'pt" filled="f" stroked="f" o:ole="">' +
+            '<v:imagedata r:id="' + escapeXml(rIdImg) + '" o:title=""/>' +
+          "</v:shape>" +
+          '<o:OLEObject Type="Embed" ProgID="Equation.DSMT4" ShapeID="' + escapeXml(shapeId) + '" DrawAspect="Content" ObjectID="' + escapeXml(objectId) + '" r:id="' + escapeXml(rIdOle) + '"/>' +
+        "</w:object>" +
+      "</w:r>"
+    );
+  }
+
+  function isDescendantOrSelf(ancestor, node) {
+    let cur = node;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  /**
+   * Kiểm tra xem trong <w:body> của vùng chọn có tồn tại văn bản thường hoặc đối tượng khác
+   * nằm ngoài nút công thức mục tiêu hay không.
+   */
+  function hasSurroundingContentOutsideNode(bodyEl, targetNode) {
+    if (!bodyEl || !targetNode) return false;
+
+    const allEls = Array.from(bodyEl.getElementsByTagName("*"));
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (isDescendantOrSelf(targetNode, el)) {
+        continue;
+      }
+      if (el.localName === "t") {
+        if ((el.textContent || "").trim().length > 0) {
+          return true;
+        }
+      } else if (
+        el.localName === "object" ||
+        el.localName === "oMath" ||
+        el.localName === "drawing" ||
+        el.localName === "pict"
+      ) {
+        if (isDescendantOrSelf(el, targetNode)) {
+          continue;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Kiểm tra xem trong <w:body> có bất kỳ văn bản thường nào (khác khoảng trắng) không.
+   */
+  function bodyHasPlainText(bodyEl) {
+    if (!bodyEl) return false;
+    const tNodes = Array.from(bodyEl.getElementsByTagName("*")).filter((el) => el.localName === "t");
+    return tNodes.some((t) => (t.textContent || "").trim().length > 0);
+  }
+
+  /**
+   * Tìm nút công thức đầu tiên bên trong <w:body> của vùng đang chọn theo thứ tự xuất hiện:
+   * 1) MathType (<w:r> chứa <w:object> có ProgID Equation.DSMT4 / Equation.3)
+   * 2) Word Equation (<m:oMathPara> hoặc <m:oMath>)
+   * 3) Chuỗi LaTeX thô ($...$, $$...$$, \(...\), \[...\]) nằm trong các <w:r><w:t>
+   */
+  function findFirstFormulaTargetInBody(bodyEl) {
+    if (!bodyEl) return null;
+
+    const allEls = Array.from(bodyEl.getElementsByTagName("*"));
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+
+      if (el.localName === "object") {
+        const oleNode = Array.from(el.getElementsByTagName("*")).find(
+          (c) => c.localName === "OLEObject"
+        );
+        if (oleNode) {
+          const progId = getAttrByLocalName(oleNode, "ProgID");
+          if (MATHTYPE_PROGID_RE.test(progId)) {
+            const parent = el.parentNode;
+            if (parent && parent.localName === "r") {
+              const otherChildren = Array.from(parent.children).filter(
+                (ch) => ch !== el && ch.localName !== "rPr"
+              );
+              return {
+                kind: "mathtype",
+                node: otherChildren.length === 0 ? parent : el,
+                splitParentRun: otherChildren.length > 0 ? parent : null
+              };
+            }
+            return { kind: "mathtype", node: el, splitParentRun: null };
+          }
+        }
+      }
+
+      if (el.localName === "oMathPara") {
+        return { kind: "omml", node: el, splitParentRun: null };
+      }
+
+      if (el.localName === "oMath") {
+        if (el.parentNode && el.parentNode.localName === "oMathPara") {
+          continue;
+        }
+        return { kind: "omml", node: el, splitParentRun: null };
+      }
+    }
+
+    // Không thấy đối tượng MathType/Word Equation -> tìm chuỗi LaTeX ($...$ / $$...$$) đầu tiên
+    const paragraphs = Array.from(bodyEl.getElementsByTagName("*")).filter(
+      (el) => el.localName === "p"
+    );
+    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+      const pEl = paragraphs[pIdx];
+      const { spans, fullText } = collectParagraphTextSpans(pEl);
+      if (!fullText || spans.length === 0) continue;
+      const matches = extractLatexMatches(fullText, {
+        useInline: true,
+        useDisplay: true,
+        skipCurrency: true
+      });
+      if (matches.length > 0) {
+        return {
+          kind: "latex",
+          paragraphEl: pEl,
+          spans,
+          fullText,
+          match: matches[0]
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Thay thế một nút công thức cũ trong <w:body> (hỗ trợ cả nút trực tiếp, nút nằm chung <w:r> với chữ,
+   * và đoạn chuỗi LaTeX $...$ trải qua 1 hoặc nhiều <w:r>) bằng nút XML mới mà giữ nguyên văn bản xung quanh.
+   */
+  function replaceTargetInBodyDom(xmlDoc, target, replacementEl) {
+    const wNs = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    if (target.kind === "latex") {
+      const { paragraphEl, spans, match } = target;
+      const overlapping = spans.filter((s) => s.end > match.start && s.start < match.end);
+      if (overlapping.length === 0) return false;
+
+      const firstSpan = overlapping[0];
+      const lastSpan = overlapping[overlapping.length - 1];
+      const anchor = firstSpan.runEl;
+      if (!anchor || !anchor.parentNode) return false;
+
+      if (match.start > firstSpan.start) {
+        const prefixText = firstSpan.text.slice(0, match.start - firstSpan.start);
+        if (prefixText) {
+          paragraphEl.insertBefore(
+            createPreservedTextRun(xmlDoc, prefixText, firstSpan.rPr, false),
+            anchor
+          );
+        }
+      }
+
+      paragraphEl.insertBefore(replacementEl, anchor);
+
+      if (match.end < lastSpan.end) {
+        const suffixText = lastSpan.text.slice(match.end - lastSpan.start);
+        if (suffixText) {
+          paragraphEl.insertBefore(
+            createPreservedTextRun(xmlDoc, suffixText, lastSpan.rPr, false),
+            anchor
+          );
+        }
+      }
+
+      overlapping.forEach((sp) => {
+        if (sp.runEl && sp.runEl.parentNode) {
+          sp.runEl.parentNode.removeChild(sp.runEl);
+        }
+      });
+      return true;
+    }
+
+    if (target.splitParentRun && target.splitParentRun.parentNode) {
+      const parentRun = target.splitParentRun;
+      const runParent = parentRun.parentNode;
+      const rPr = Array.from(parentRun.children).find((c) => c.localName === "rPr") || null;
+      const children = Array.from(parentRun.children).filter((c) => c.localName !== "rPr");
+      const targetIdx = children.indexOf(target.node);
+      if (targetIdx !== -1) {
+        const beforeChildren = children.slice(0, targetIdx);
+        const afterChildren = children.slice(targetIdx + 1);
+
+        if (beforeChildren.length > 0) {
+          const beforeRun = xmlDoc.createElementNS(wNs, "w:r");
+          if (rPr) beforeRun.appendChild(rPr.cloneNode(true));
+          beforeChildren.forEach((ch) => beforeRun.appendChild(ch.cloneNode(true)));
+          runParent.insertBefore(beforeRun, parentRun);
+        }
+
+        runParent.insertBefore(replacementEl, parentRun);
+
+        if (afterChildren.length > 0) {
+          const afterRun = xmlDoc.createElementNS(wNs, "w:r");
+          if (rPr) afterRun.appendChild(rPr.cloneNode(true));
+          afterChildren.forEach((ch) => afterRun.appendChild(ch.cloneNode(true)));
+          runParent.insertBefore(afterRun, parentRun);
+        }
+
+        runParent.removeChild(parentRun);
+        return true;
+      }
+    }
+
+    if (target.node && target.node.parentNode) {
+      target.node.parentNode.replaceChild(replacementEl, target.node);
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Vá phẫu thuật gói OOXML của vùng đang chọn (Surgical OOXML Replacement):
+   * - Nếu vùng chọn không có công thức -> trả về action "insertEnd" để chèn cuối vùng chọn, tuyệt đối không xóa chữ.
+   * - Nếu vùng chọn chỉ có đúng 1 công thức (không có chữ xung quanh) -> trả về action "replaceDirect".
+   * - Nếu vùng chọn có chữ đứng trước/sau công thức -> vá trực tiếp cây DOM OOXML và trả về action "replacePatched".
+   */
+  function patchSelectionOoxmlSurgically(selectionOoxml, targetPayload) {
+    const raw = String(selectionOoxml || "").trim();
+    if (!raw) {
+      return { action: "insertEnd", reason: "empty" };
+    }
+
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(raw, "application/xml");
+    if (!xmlDoc || xmlDoc.getElementsByTagName("parsererror").length > 0) {
+      return { action: "insertEnd", reason: "parseError" };
+    }
+
+    const pkgRoot = xmlDoc.documentElement;
+    if (!pkgRoot || pkgRoot.localName !== "package") {
+      return { action: "insertEnd", reason: "notPackage" };
+    }
+
+    const allParts = Array.from(pkgRoot.children).filter((el) => el.localName === "part");
+    const docPart = allParts.find(
+      (p) => (getAttrByLocalName(p, "name") || "").toLowerCase() === "/word/document.xml"
+    );
+    if (!docPart) {
+      return { action: "insertEnd", reason: "noDocumentPart" };
+    }
+
+    const docEl = Array.from(docPart.getElementsByTagName("*")).find(
+      (el) => el.localName === "document"
+    );
+    const bodyEl = Array.from(docPart.getElementsByTagName("*")).find(
+      (el) => el.localName === "body"
+    );
+    if (!docEl || !bodyEl) {
+      return { action: "insertEnd", reason: "noBody" };
+    }
+
+    const target = findFirstFormulaTargetInBody(bodyEl);
+    if (!target) {
+      return {
+        action: "insertEnd",
+        reason: bodyHasPlainText(bodyEl) ? "plainTextProtected" : "emptyCursor"
+      };
+    }
+
+    // Kiểm tra xem vùng chọn có văn bản hoặc phần tử khác xung quanh công thức mục tiêu hay không
+    let hasSurrounding = false;
+    if (target.kind === "latex") {
+      const paragraphsWithText = Array.from(bodyEl.getElementsByTagName("*")).filter(
+        (el) => el.localName === "p" && (el.textContent || "").trim().length > 0
+      );
+      const isOnlyThisLatex =
+        paragraphsWithText.length === 1 &&
+        target.fullText.trim() === target.match.raw.trim() &&
+        !Array.from(bodyEl.getElementsByTagName("*")).some(
+          (el) =>
+            el.localName === "object" ||
+            el.localName === "oMath" ||
+            el.localName === "drawing" ||
+            el.localName === "pict"
+        );
+      hasSurrounding = !isOnlyThisLatex;
+    } else {
+      hasSurrounding = hasSurroundingContentOutsideNode(bodyEl, target.node);
+    }
+
+    if (!hasSurrounding) {
+      return { action: "replaceDirect", targetKind: target.kind };
+    }
+
+    const xmlNsUri = "http://www.w3.org/2000/xmlns/";
+    const wNs = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const mNs = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    const rNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const vNs = "urn:schemas-microsoft-com:vml";
+    const oNs = "urn:schemas-microsoft-com:office:office";
+    const pkgNs = pkgRoot.namespaceURI || "http://schemas.microsoft.com/office/2006/xmlPackage";
+    const relsNs = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+    if (targetPayload.targetKind === "omml") {
+      docEl.setAttributeNS(xmlNsUri, "xmlns:w", wNs);
+      docEl.setAttributeNS(xmlNsUri, "xmlns:m", mNs);
+
+      const useDisplayPara =
+        Boolean(targetPayload.displayMode) &&
+        target.kind === "omml" &&
+        target.node.localName === "oMathPara" &&
+        target.node.parentNode &&
+        !hasSurroundingContentOutsideNode(target.node.parentNode, target.node);
+
+      const innerXml = useDisplayPara
+        ? "<m:oMathPara>" + targetPayload.oMathXml + "</m:oMathPara>"
+        : targetPayload.oMathXml;
+      const wrapperXml =
+        '<root xmlns:w="' + wNs + '" xmlns:m="' + mNs + '">' + innerXml + "</root>";
+      const fragDoc = parser.parseFromString(wrapperXml, "application/xml");
+      if (!fragDoc || fragDoc.getElementsByTagName("parsererror").length > 0 || !fragDoc.documentElement.firstElementChild) {
+        throw new Error("Không thể khởi tạo nút Word Equation (<m:oMath>) để thay thế.");
+      }
+
+      const importedNode = xmlDoc.importNode(fragDoc.documentElement.firstElementChild, true);
+      const replaced = replaceTargetInBodyDom(xmlDoc, target, importedNode);
+      if (!replaced) {
+        return { action: "insertEnd", reason: "replaceFailed" };
+      }
+
+      const serializer = new XMLSerializer();
+      return {
+        action: "replacePatched",
+        ooxml: serializer.serializeToString(xmlDoc),
+        targetKind: target.kind
+      };
+    }
+
+    if (targetPayload.targetKind === "mathtype") {
+      const isPng = targetPayload.imageFormat === "png";
+      const imgExt = isPng ? "png" : "emf";
+      const imgContentType = isPng ? "image/png" : "image/x-emf";
+      const imageBase64 = sanitizeBase64Payload(targetPayload.imageBase64);
+      const oleBase64 = sanitizeBase64Payload(targetPayload.oleBase64);
+      if (!imageBase64 || !oleBase64) {
+        throw new Error("Thiếu dữ liệu ảnh EMF/PNG hoặc tệp nhị phân OLE để vá gói OOXML.");
+      }
+
+      // Tạo mã rId và tên tệp media/embedding hoàn toàn mới, đảm bảo không trùng với gói OOXML hiện có
+      const existingIds = new Set();
+      const existingPartNames = new Set(
+        allParts.map((p) => (getAttrByLocalName(p, "name") || "").toLowerCase())
+      );
+      let relsPart =
+        allParts.find(
+          (p) =>
+            (getAttrByLocalName(p, "name") || "").toLowerCase() ===
+            "/word/_rels/document.xml.rels"
+        ) || null;
+
+      if (relsPart) {
+        Array.from(relsPart.getElementsByTagName("*"))
+          .filter((el) => el.localName === "Relationship")
+          .forEach((rel) => {
+            const idVal = getAttrByLocalName(rel, "Id");
+            if (idVal) existingIds.add(idVal);
+          });
+      }
+
+      let stamp = String(Date.now());
+      let rIdImg = "rId_mt_img_" + stamp;
+      let rIdOle = "rId_mt_ole_" + stamp;
+      let imgTarget = "media/image_mt_" + stamp + "." + imgExt;
+      let oleTarget = "embeddings/oleObject_mt_" + stamp + ".bin";
+      let guard = 0;
+      while (
+        (existingIds.has(rIdImg) ||
+          existingIds.has(rIdOle) ||
+          existingPartNames.has(("/word/" + imgTarget).toLowerCase()) ||
+          existingPartNames.has(("/word/" + oleTarget).toLowerCase())) &&
+        guard < 50
+      ) {
+        guard += 1;
+        stamp = Date.now() + "_" + guard + "_" + Math.floor(Math.random() * 9000 + 1000);
+        rIdImg = "rId_mt_img_" + stamp;
+        rIdOle = "rId_mt_ole_" + stamp;
+        imgTarget = "media/image_mt_" + stamp + "." + imgExt;
+        oleTarget = "embeddings/oleObject_mt_" + stamp + ".bin";
+      }
+
+      const uniqueNum = Math.floor(Math.random() * 900000) + 100;
+      const shapeId = "_x0000_i" + (1025 + (uniqueNum % 80000));
+      const objectId = "_" + (1750000000 + uniqueNum);
+
+      // Bảo đảm <w:document> có đủ khai báo không gian tên w, r, v, o
+      docEl.setAttributeNS(xmlNsUri, "xmlns:w", wNs);
+      docEl.setAttributeNS(xmlNsUri, "xmlns:r", rNs);
+      docEl.setAttributeNS(xmlNsUri, "xmlns:v", vNs);
+      docEl.setAttributeNS(xmlNsUri, "xmlns:o", oNs);
+
+      const runXml = buildMathTypeRunXmlFragment({
+        widthPt: targetPayload.widthPt,
+        heightPt: targetPayload.heightPt,
+        depthPt: targetPayload.depthPt,
+        shapeId,
+        objectId,
+        rIdImg,
+        rIdOle
+      });
+
+      const wrapperXml =
+        '<root xmlns:w="' + wNs +
+        '" xmlns:r="' + rNs +
+        '" xmlns:v="' + vNs +
+        '" xmlns:o="' + oNs + '">' +
+          runXml +
+        "</root>";
+      const fragDoc = parser.parseFromString(wrapperXml, "application/xml");
+      if (!fragDoc || fragDoc.getElementsByTagName("parsererror").length > 0 || !fragDoc.documentElement.firstElementChild) {
+        throw new Error("Không thể khởi tạo nút MathType (<w:r><w:object>) để thay thế.");
+      }
+
+      const importedRun = xmlDoc.importNode(fragDoc.documentElement.firstElementChild, true);
+      const replaced = replaceTargetInBodyDom(xmlDoc, target, importedRun);
+      if (!replaced) {
+        return { action: "insertEnd", reason: "replaceFailed" };
+      }
+
+      // 1. Bổ sung 2 thẻ <Relationship> vào /word/_rels/document.xml.rels (tự tạo part nếu chưa có)
+      let relsContainer = null;
+      if (!relsPart) {
+        relsPart = xmlDoc.createElementNS(pkgNs, "pkg:part");
+        relsPart.setAttributeNS(pkgNs, "pkg:name", "/word/_rels/document.xml.rels");
+        relsPart.setAttributeNS(
+          pkgNs,
+          "pkg:contentType",
+          "application/vnd.openxmlformats-package.relationships+xml"
+        );
+        const xmlDataEl = xmlDoc.createElementNS(pkgNs, "pkg:xmlData");
+        relsContainer = xmlDoc.createElementNS(relsNs, "Relationships");
+        xmlDataEl.appendChild(relsContainer);
+        relsPart.appendChild(xmlDataEl);
+        pkgRoot.insertBefore(relsPart, docPart);
+      } else {
+        relsContainer = Array.from(relsPart.getElementsByTagName("*")).find(
+          (el) => el.localName === "Relationships"
+        );
+        if (!relsContainer) {
+          const xmlDataEl =
+            Array.from(relsPart.children).find((el) => el.localName === "xmlData") ||
+            relsPart.appendChild(xmlDoc.createElementNS(pkgNs, "pkg:xmlData"));
+          relsContainer = xmlDoc.createElementNS(relsNs, "Relationships");
+          xmlDataEl.appendChild(relsContainer);
+        }
+      }
+
+      const relImgEl = xmlDoc.createElementNS(relsNs, "Relationship");
+      relImgEl.setAttribute("Id", rIdImg);
+      relImgEl.setAttribute(
+        "Type",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+      );
+      relImgEl.setAttribute("Target", imgTarget);
+      relsContainer.appendChild(relImgEl);
+
+      const relOleEl = xmlDoc.createElementNS(relsNs, "Relationship");
+      relOleEl.setAttribute("Id", rIdOle);
+      relOleEl.setAttribute(
+        "Type",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"
+      );
+      relOleEl.setAttribute("Target", oleTarget);
+      relsContainer.appendChild(relOleEl);
+
+      // 2. Bổ sung 2 thẻ <pkg:part> nhị phân cho ảnh EMF/PNG và oleObject_mt_*.bin vào gói OOXML
+      const imgPartEl = xmlDoc.createElementNS(pkgNs, "pkg:part");
+      imgPartEl.setAttributeNS(pkgNs, "pkg:name", "/word/" + imgTarget);
+      imgPartEl.setAttributeNS(pkgNs, "pkg:contentType", imgContentType);
+      imgPartEl.setAttributeNS(pkgNs, "pkg:compression", "store");
+      const imgBinEl = xmlDoc.createElementNS(pkgNs, "pkg:binaryData");
+      imgBinEl.textContent = imageBase64;
+      imgPartEl.appendChild(imgBinEl);
+      pkgRoot.appendChild(imgPartEl);
+
+      const olePartEl = xmlDoc.createElementNS(pkgNs, "pkg:part");
+      olePartEl.setAttributeNS(pkgNs, "pkg:name", "/word/" + oleTarget);
+      olePartEl.setAttributeNS(
+        pkgNs,
+        "pkg:contentType",
+        "application/vnd.openxmlformats-officedocument.oleObject"
+      );
+      olePartEl.setAttributeNS(pkgNs, "pkg:compression", "store");
+      const oleBinEl = xmlDoc.createElementNS(pkgNs, "pkg:binaryData");
+      oleBinEl.textContent = oleBase64;
+      olePartEl.appendChild(oleBinEl);
+      pkgRoot.appendChild(olePartEl);
+
+      const serializer = new XMLSerializer();
+      return {
+        action: "replacePatched",
+        ooxml: serializer.serializeToString(xmlDoc),
+        targetKind: target.kind
+      };
+    }
+
+    return { action: "insertEnd", reason: "unsupportedTarget" };
+  }
+
+  /**
    * Cập nhật công thức vừa sửa trực quan ngược lại vào vùng đang chọn trong Word
    * dưới dạng đối tượng MathType 7.0 (Equation.DSMT4) kèm ảnh vector EMF căn thẳng hàng dòng.
+   * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên toàn bộ văn bản xung quanh khi bôi đen dư chữ.
    */
   async function updateWordSelectionAsMathType() {
     if (!ensureWordAvailable() || state.isBusy) return false;
@@ -8727,7 +9283,7 @@
       const preview = renderMathTypePreview(ast, fontSizePt, displayMode, useHighDpiPng);
 
       const uniqueNum = Math.floor(Math.random() * 900000) + 100;
-      const ooxml = createMathTypeOoxml({
+      const directOoxml = createMathTypeOoxml({
         imageFormat: preview.imageFormat,
         emfBase64: preview.emfBase64,
         pngBase64: preview.pngBase64,
@@ -8740,9 +9296,38 @@
         objectId: "_" + (1750000000 + uniqueNum)
       });
 
+      let appliedAction = "replaceDirect";
+      let appliedReason = "";
+
       await Word.run(async (context) => {
         const selection = context.document.getSelection();
-        selection.insertOoxml(ooxml, Word.InsertLocation.replace);
+        const selOoxmlRes = selection.getOoxml();
+        await context.sync();
+
+        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+          targetKind: "mathtype",
+          imageFormat: preview.imageFormat,
+          imageBase64:
+            preview.imageFormat === "png"
+              ? (preview.pngBase64 || preview.imageBase64)
+              : (preview.emfBase64 || preview.imageBase64),
+          oleBase64,
+          widthPt: preview.widthPt,
+          heightPt: preview.heightPt,
+          depthPt: preview.depthPt
+        });
+
+        appliedAction = patchResult.action;
+        appliedReason = patchResult.reason || "";
+
+        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
+          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
+        } else if (patchResult.action === "replaceDirect") {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
+        } else {
+          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
+          selection.insertOoxml(directOoxml, Word.InsertLocation.end);
+        }
         await context.sync();
       });
 
@@ -8750,10 +9335,22 @@
       updateVisualSourceBadge("mathtype");
       addToHistory(latex, displayMode);
       const fmtLabel = preview.imageFormat === "png" ? "PNG 300 DPI" : "EMF";
-      showStatus(
-        "Đã cập nhật công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vùng đang chọn.",
-        "success"
-      );
+      if (appliedAction === "replacePatched") {
+        showStatus(
+          "Đã thay thế công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) và giữ nguyên văn bản xung quanh.",
+          "success"
+        );
+      } else if (appliedAction === "insertEnd" && appliedReason === "plainTextProtected") {
+        showStatus(
+          "Vùng chọn chỉ có chữ thường nên đã chèn MathType 7.0 (" + fmtLabel + ") vào cuối vùng chọn để không mất chữ.",
+          "success"
+        );
+      } else {
+        showStatus(
+          "Đã cập nhật công thức thành MathType 7.0 (" + fmtLabel + " · " + fontSizePt + "pt) tại vùng đang chọn.",
+          "success"
+        );
+      }
       return true;
     } catch (err) {
       showStatus("Lỗi cập nhật MathType (EMF): " + formatWordApiError(err), "error");
@@ -8767,6 +9364,7 @@
   /**
    * Cập nhật công thức vừa sửa trực quan ngược lại vào vùng đang chọn trong Word
    * dưới dạng Word Equation (OMML).
+   * Áp dụng cơ chế Surgical OOXML Replacement để giữ nguyên toàn bộ văn bản xung quanh khi bôi đen dư chữ.
    */
   async function updateWordSelectionAsWordEquation() {
     if (!ensureWordAvailable() || state.isBusy) return false;
@@ -8782,17 +9380,53 @@
     setBusy(true, false);
     state.suppressSelectionCaptureUntil = Date.now() + 1200;
     try {
-      const ooxml = latexToWordOoxml(latex, displayMode);
+      const oMathXml = latexToOmmlElement(latex, displayMode);
+      const directOoxml = buildWordOoxml(oMathXml, displayMode);
+
+      let appliedAction = "replaceDirect";
+      let appliedReason = "";
+
       await Word.run(async (context) => {
         const selection = context.document.getSelection();
-        selection.insertOoxml(ooxml, Word.InsertLocation.replace);
+        const selOoxmlRes = selection.getOoxml();
+        await context.sync();
+
+        const patchResult = patchSelectionOoxmlSurgically(selOoxmlRes.value || "", {
+          targetKind: "omml",
+          oMathXml,
+          displayMode
+        });
+
+        appliedAction = patchResult.action;
+        appliedReason = patchResult.reason || "";
+
+        if (patchResult.action === "replacePatched" && patchResult.ooxml) {
+          selection.insertOoxml(patchResult.ooxml, Word.InsertLocation.replace);
+        } else if (patchResult.action === "replaceDirect") {
+          selection.insertOoxml(directOoxml, Word.InsertLocation.replace);
+        } else {
+          // Bảo vệ vùng chỉ có chữ thường hoặc con trỏ trống: chèn vào cuối vùng chọn, không xóa chữ
+          selection.insertOoxml(directOoxml, Word.InsertLocation.end);
+        }
         await context.sync();
       });
 
       state.visualSourceKind = "omml";
       updateVisualSourceBadge("omml");
       addToHistory(latex, displayMode);
-      showStatus("Đã cập nhật công thức thành Word Equation (OMML) tại vùng đang chọn.", "success");
+      if (appliedAction === "replacePatched") {
+        showStatus(
+          "Đã thay thế công thức thành Word Equation (OMML) và giữ nguyên văn bản xung quanh.",
+          "success"
+        );
+      } else if (appliedAction === "insertEnd" && appliedReason === "plainTextProtected") {
+        showStatus(
+          "Vùng chọn chỉ có chữ thường nên đã chèn Word Equation (OMML) vào cuối vùng chọn để không mất chữ.",
+          "success"
+        );
+      } else {
+        showStatus("Đã cập nhật công thức thành Word Equation (OMML) tại vùng đang chọn.", "success");
+      }
       return true;
     } catch (err) {
       showStatus("Lỗi cập nhật Word Equation: " + formatWordApiError(err), "error");
@@ -8805,6 +9439,7 @@
 
   window.onWordSelectionChanged = onWordSelectionChanged;
   window.extractSingleFormulaFromSelectionOoxml = extractSingleFormulaFromSelectionOoxml;
+  window.patchSelectionOoxmlSurgically = patchSelectionOoxmlSurgically;
   window.updateWordSelectionAsMathType = updateWordSelectionAsMathType;
   window.updateWordSelectionAsWordEquation = updateWordSelectionAsWordEquation;
   window.extendMathLiveMenuItems = extendMathLiveMenuItems;
