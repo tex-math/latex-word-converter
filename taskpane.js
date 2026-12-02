@@ -5672,6 +5672,25 @@
    * Vẽ nhanh hình ảnh xem trước PNG Base64 từ cây AST trên HTML5 <canvas> ẩn
    * dùng font Times New Roman sắc nét (tỷ lệ 2x DPI, không bị lỗi taint canvas).
    */
+  /**
+   * Ngưỡng chiều rộng tối thiểu (tỉ lệ theo fontSize) cho ký hiệu Unicode vẽ bằng Cambria Math
+   * nhằm khắc phục sai lệch đo glyph (đặc biệt trên macOS/WKWebView) gây dính sát ký tự bên phải.
+   */
+  function getMinMathGlyphWidthRatio(ch) {
+    if (!ch) return 0;
+    if ("=<>≤≥≠≈≡∈∉⊂⊄⊃⊆⊇∪∩".indexOf(ch) !== -1) return 0.74;
+    if ("⇒⇔→←↔⇐".indexOf(ch) !== -1) return 0.95;
+    if ("ℝℕℤℚℂ".indexOf(ch) !== -1) return 0.72;
+    return 0;
+  }
+
+  /**
+   * Nhóm toán tử quan hệ nhận khoảng đệm đối xứng \thickmuskip (0.26 * fontSize) ở cả hai phía.
+   */
+  function isThickSpaceRelOp(ch) {
+    return Boolean(ch && /^[=<>≤≥≠≈≡∈∉⊂⊄⊃⊆⊇⇒⇔⇐]$/.test(ch));
+  }
+
   function renderAstPreviewPng(astNodes, fontSizePt, displayMode) {
     // Fallback PNG 1x1 trong suốt nếu môi trường không có Canvas 2D
     const FALLBACK_PNG =
@@ -5700,14 +5719,18 @@
     }
 
     function measureTextBox(text, sizePx, italic, bold, useMathFont) {
-      ctx.font = fontStr(sizePx, italic, bold, useMathFont);
-      const m = ctx.measureText(text);
-      const w = Math.max(m.width, sizePx * 0.25);
+      const str = String(text || "");
+      const effMathFont = useMathFont !== undefined ? Boolean(useMathFont) : (str.length === 1 && isMathSymbolFont(str));
+      ctx.font = fontStr(sizePx, italic, bold, effMathFont);
+      const m = ctx.measureText(str);
+      const minRatio = str.length === 1 ? getMinMathGlyphWidthRatio(str) : 0;
+      const minW = minRatio > 0 ? sizePx * minRatio : sizePx * 0.25;
+      const w = Math.max(m.width, sizePx * 0.25, minW);
       const ascent = sizePx * 0.78;
       const descent = sizePx * 0.24;
       return { width: w, ascent, descent, draw: (c, x, y) => {
-        c.font = fontStr(sizePx, italic, bold, useMathFont);
-        c.fillText(text, x, y);
+        c.font = fontStr(sizePx, italic, bold, effMathFont);
+        c.fillText(str, x, y);
       }};
     }
 
@@ -5855,24 +5878,25 @@
 
           const isVar = node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK;
           const isAddOp = ch === "+" || ch === "±" || ch === "∓";
-          const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
-          const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←↔⇒⇐⇔∧∨⊥∥∼]$/.test(ch);
+          const isRelOp = isThickSpaceRelOp(ch);
+          const isLogicArrow = isLogicArrowChar(ch);
+          const isOtherBinOp = /^[×÷·∪∩∖→←∧∨⊥∥∼]$/.test(ch);
           const isSetBarChar = Boolean(isSetBar || node.isSetBar);
           const padL = isAddOp
             ? (isLeadingSign ? 0 : sizePx * 0.24)
-            : isRelOp || isSetBarChar
-            ? sizePx * 0.28
+            : isRelOp || isLogicArrow || isSetBarChar
+            ? sizePx * 0.26
             : isOtherBinOp
             ? sizePx * 0.22
             : 0;
           const padR = isAddOp
             ? sizePx * 0.24
-            : isRelOp || isSetBarChar
-            ? sizePx * 0.28
+            : isRelOp || isLogicArrow || isSetBarChar
+            ? sizePx * 0.26
             : isOtherBinOp
             ? sizePx * 0.22
             : 0;
-          const inner = measureTextBox(ch, sizePx, isVar, node.tf === MT_FN_VECTOR);
+          const inner = measureTextBox(ch, sizePx, isVar, node.tf === MT_FN_VECTOR, isMathSymbolFont(ch));
           return {
             width: padL + inner.width + padR,
             ascent: inner.ascent,
@@ -6311,6 +6335,8 @@
     function measureCharAdvanceU(ch, sizeU, italic, bold) {
       const useMathFont = isMathSymbolFont(ch);
       const effItalic = useMathFont ? (italic && isGreekChar(ch)) : italic;
+      const minRatio = getMinMathGlyphWidthRatio(ch);
+      const minGlyphU = minRatio > 0 ? Math.round(sizeU * minRatio) : 0;
       if (measureCtx) {
         try {
           const pxSize = (sizeU / UNITS_PER_PT) * (96 / 72);
@@ -6321,13 +6347,13 @@
           measureCtx.font = stylePrefix + Math.max(6, pxSize).toFixed(2) + "px " + fontStack;
           const wPx = measureCtx.measureText(ch).width;
           if (wPx > 0) {
-            return Math.max(Math.round(sizeU * 0.20), Math.round((wPx * 72 / 96) * UNITS_PER_PT));
+            return Math.max(Math.round(sizeU * 0.20), minGlyphU, Math.round((wPx * 72 / 96) * UNITS_PER_PT));
           }
         } catch {
           // Rơi về bảng đo chuẩn
         }
       }
-      return Math.max(Math.round(sizeU * 0.22), Math.round(sizeU * estimateCharWidthRatio(ch, effItalic, bold)));
+      return Math.max(Math.round(sizeU * 0.22), minGlyphU, Math.round(sizeU * estimateCharWidthRatio(ch, effItalic, bold)));
     }
 
     function measureTextRun(text, sizeU, italic, bold) {
@@ -6506,22 +6532,22 @@
           const isItalic = !isLogicArrow && (node.tf === MT_FN_VARIABLE || node.tf === MT_FN_LCGREEK);
           const isBold = node.tf === MT_FN_VECTOR;
           const isAddOp = ch === "+" || ch === "±" || ch === "∓";
-          const isRelOp = /^[=<>≤≥≠≈≡]$/.test(ch);
-          const isOtherBinOp = /^[×÷·∈∉⊂⊃⊆⊇∪∩∖→←∧∨⊥∥∼]$/.test(ch);
+          const isRelOp = isThickSpaceRelOp(ch);
+          const isOtherBinOp = /^[×÷·∪∩∖→←∧∨⊥∥∼]$/.test(ch);
           const isSetBarChar = Boolean(isSetBar || node.isSetBar);
 
-          // Tự động thêm khoảng đệm đối xứng 0.28 * fontSize cho \mid và dấu '|' "sao cho" trong tập hợp \{...\}
+          // Khoảng đệm đối xứng 2 bên chuẩn \thickmuskip (0.26 * fontSize) cho nhóm quan hệ, mũi tên logic và \mid / '|' tập hợp
           const padL = isAddOp
             ? (isLeadingSign ? 0 : Math.round(sizeU * 0.24))
             : isRelOp || isLogicArrow || isSetBarChar
-            ? Math.round(sizeU * 0.28)
+            ? Math.round(sizeU * 0.26)
             : isOtherBinOp
             ? Math.round(sizeU * 0.22)
             : 0;
           const padR = isAddOp
             ? Math.round(sizeU * 0.24)
             : isRelOp || isLogicArrow || isSetBarChar
-            ? Math.round(sizeU * 0.28)
+            ? Math.round(sizeU * 0.26)
             : isOtherBinOp
             ? Math.round(sizeU * 0.22)
             : 0;
